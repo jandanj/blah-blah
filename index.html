@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b0d10" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%2313161b'/%3E%3Cg fill='%23ff7a45'%3E%3Crect x='9' y='12' width='3' height='8' rx='1.5'/%3E%3Crect x='14.5' y='8' width='3' height='16' rx='1.5'/%3E%3Crect x='20' y='11' width='3' height='10' rx='1.5'/%3E%3C/g%3E%3C/svg%3E"
+    />
+    <meta
+      name="description"
+      content="叭叭之声：移动端优先的浏览器实时监听工具。音频只在本机处理，不上传、不存储。"
+    />
+    <title>叭叭之声 · 实时监听</title>
+    <script type="module" crossorigin src="./assets/index-CuhEfxEH.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-qQLTEcc2.css">
+  </head>
+  <body>
+    <div class="app" id="app" data-state="idle" data-posture="headphone">
+      <header class="appbar">
+        <div class="brand">
+          <span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="brand-name">叭叭之声<small>实时监听 · 声音放大</small></span>
+        </div>
+        <button
+          class="latency"
+          id="latencyBtn"
+          type="button"
+          data-tier="idle"
+          aria-label="端到端延迟估算：尚未开始监听；点击查看诊断"
+        >
+          <span class="lat-val" id="latVal">— ms</span>
+          <span class="lat-tier" id="latTier">未开始</span>
+        </button>
+      </header>
+
+      <div class="statusline" role="status" aria-live="polite">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="statusText">未开始</span>
+        <span class="meta" id="statusMeta">耳机优先</span>
+      </div>
+
+      <main class="content" id="content">
+        <div class="banner-slot" id="bannerSlot"></div>
+
+        <!-- ======= 视图 A：授权前 ======= -->
+        <section id="viewSetup">
+          <div class="card hero">
+            <p class="eyebrow">不需要装 App</p>
+            <h1>让 3 米外<br />也听得清</h1>
+            <p class="hero-sub">
+              手机麦克风拾音，处理后从扬声器或耳机实时放大。<strong>声音只在本机处理，不上传、不存储。</strong>
+            </p>
+            <div class="chips">
+              <span class="chip"><i></i>不是扩音喇叭</span>
+              <span class="chip" data-tone="warn"><i></i>不消除啸叫</span>
+              <span class="chip"><i></i>有 50–160 ms 延迟</span>
+            </div>
+            <p class="hero-caution">听力保护：常见听力学建议为单次使用 ≤60 分钟、实际音量不超过系统 60%；以上为常见听力学建议，非医疗标准。本产品不替代助听器。</p>
+          </div>
+
+          <div class="card card-gap">
+            <div class="card-head">
+              <h2>你打算怎么用？</h2>
+              <span class="tag" data-tone="safe" id="setupPostureTag">耳机最稳</span>
+            </div>
+            <div class="opt-grid" role="radiogroup" aria-label="使用姿势">
+              <label class="opt">
+                <input type="radio" name="posture" value="headphone" checked />
+                <span class="opt-body">
+                  <span class="opt-title">耳机优先</span>
+                  <span class="opt-desc">物理切断啸叫回路，音色最接近原声</span>
+                </span>
+              </label>
+              <label class="opt">
+                <input type="radio" name="posture" value="speaker" />
+                <span class="opt-body">
+                  <span class="opt-title">外放 <span class="tag" data-tone="danger">高风险</span></span>
+                  <span class="opt-desc">对 3–10 人讲话，需要 1.5 m 以上距离</span>
+                </span>
+              </label>
+            </div>
+            <p class="cap" id="setupPostureNote">
+              戴上<strong>有线耳机</strong>后开始，啸叫回路被物理切断。无法检测你是否真的戴着耳机，只能靠你确认。
+            </p>
+          </div>
+
+          <div class="card card-gap risk-card" aria-labelledby="riskTitle">
+            <div class="card-head">
+              <h2 id="riskTitle">使用前请知悉</h2>
+              <span class="tag" data-tone="muted">常驻，不可关闭</span>
+            </div>
+            <ol class="risk-list">
+              <li><span class="n">1</span><span>最稳的用法是戴<strong>有线耳机</strong>，它从物理上切断了啸叫回路。</span></li>
+              <li>
+                <span class="n">2</span>
+                <span>本产品<strong>不能消除啸叫</strong>，只通过增益上限、限幅和距离建议来降低概率。出现刺耳尖啸请立即降低增益或改用耳机。</span>
+              </li>
+              <li>
+                <span class="n">3</span>
+                <span>延迟来自浏览器，iPhone 约 50–85 ms、Android 约 90–160 ms，<strong>明显高于原生 App</strong>。外放时你会同时听到自己的原声和放大声，这是正常现象。</span>
+              </li>
+              <li><span class="n">4</span><span>音量上限由系统音量决定：<strong>初始校准时可把系统音量调到 100%</strong>，再用页面滑杆微调；长时间实际使用建议不超过系统 60%。</span></li>
+              <li><span class="n">5</span><span>这不是扩音喇叭，也不替代助听器。长时间高音量使用可能损伤听力。</span></li>
+              <li>
+                <span class="n">6</span>
+                <span>听力保护：常见听力学建议为<strong>单次 ≤60 分钟、实际使用音量不超过系统 60%</strong>（系统 100% 仅用于初始校准，不要求全程满音量）。以上为常见听力学建议，<strong>非医疗标准</strong>，出现耳鸣或不适请立即停止并咨询医生。</span>
+              </li>
+            </ol>
+          </div>
+
+          <div class="card card-gap">
+            <div class="auth-note">
+              <span class="tag" data-tone="muted">隐私</span>
+              <span>点「开始监听」后才会弹出麦克风授权。我们<strong>不录音、不上传、不存储</strong>，停止即释放麦克风；同一时间只开一个标签页。页面托管在 <strong>GitHub Pages</strong> 上，平台可能记录常规<strong>访问日志</strong>（IP、时间、请求路径），这与音频内容无关；页面本身不接入任何统计、埋点或广告。</span>
+            </div>
+          </div>
+
+          <footer class="foot">
+            <p>音频只在本机浏览器内处理，不上传、不存储，停止监听后立即释放麦克风。页面托管在 GitHub Pages，平台可能记录常规访问日志（IP、时间、请求路径），不含音频；页面不接入任何第三方统计。</p>
+            <p>听力保护：常见听力学建议为单次 ≤60 分钟、实际音量不超过系统 60%，非医疗标准。未成年人应在监护人指导下使用；请勿未经他人同意录制、转述或传播其声音。</p>
+            <p>已知边界：不承诺消除声学啸叫；蓝牙延迟仅提示不优化；锁屏或切后台会中断声音，需要手动恢复。</p>
+          </footer>
+        </section>
+
+        <!-- ======= 视图 B：监听中 ======= -->
+        <section id="viewLive" hidden>
+          <div class="card">
+            <div class="card-head">
+              <h2>放大效果</h2>
+              <span class="chip-delta" id="deltaChip" data-tone="muted">— dB</span>
+            </div>
+            <div class="level">
+              <span class="level-label">输入</span>
+              <span class="level-track"><i class="level-fill" id="inFill"></i></span>
+              <span class="level-val" id="inVal">−∞</span>
+            </div>
+            <div class="level">
+              <span class="level-label">输出</span>
+              <span class="level-track" data-out><i class="level-fill" id="outFill"></i></span>
+              <span class="level-val" id="outVal">−∞</span>
+            </div>
+            <p class="proof" id="proofText">输出电平高于输入，说明放大真的发生了。偏差超过 1.5 dB 说明限幅或 EC 在吃增益。</p>
+            <button class="btn-link" id="pushGain" type="button" hidden>推到上限试听</button>
+          </div>
+
+          <div class="card card-gap">
+            <div class="card-head">
+              <h2>使用姿势</h2>
+              <span class="tag" data-tone="muted" id="postureTag">耳机优先</span>
+            </div>
+            <div class="opt-grid" role="radiogroup" aria-label="使用姿势">
+              <label class="opt">
+                <input type="radio" name="posture2" value="headphone" checked />
+                <span class="opt-body">
+                  <span class="opt-title">耳机优先</span>
+                  <span class="opt-desc">上限 +6 dB</span>
+                </span>
+              </label>
+              <label class="opt">
+                <input type="radio" name="posture2" value="speaker" />
+                <span class="opt-body">
+                  <span class="opt-title">外放 <span class="tag" data-tone="danger">高风险</span></span>
+                  <span class="opt-desc">上限 +18 dB</span>
+                </span>
+              </label>
+            </div>
+            <p class="inline-note" id="postureNote">
+              <span>已选择耳机：声学闭环被物理切断，是首版最稳的用法。</span>
+            </p>
+
+            <div class="rows" id="switchRows">
+              <label class="switch-row" for="boostSwitch" id="boostRow">
+                <span class="switch-copy">
+                  <span class="switch-title">增益上限 <span class="tag" data-tone="danger">高风险</span></span>
+                  <span class="switch-desc">+18 → +24 dB。开启需二次确认，出现尖啸立即关闭</span>
+                </span>
+                <input class="switch" id="boostSwitch" type="checkbox" role="switch" />
+              </label>
+              <label class="switch-row" for="ecSwitch" id="ecRow">
+                <span class="switch-copy">
+                  <span class="switch-title">回声消除（EC）</span>
+                  <span class="switch-desc">更小声、更闷、延迟略增；仅在回声明显时开启</span>
+                </span>
+                <input class="switch" id="ecSwitch" type="checkbox" role="switch" data-tone="safe" />
+              </label>
+            </div>
+
+            <div class="cap-static" id="capStatic">
+              <span>增益上限</span>
+              <b id="capStaticVal">+6.0 dB（耳机固定）</b>
+            </div>
+            <p class="inline-note" id="ecMismatch" data-tone="warn" hidden></p>
+          </div>
+
+          <div class="card card-gap">
+            <div class="card-head">
+              <h2>状态与诊断</h2>
+              <span class="tag" data-tone="muted">非实测</span>
+            </div>
+            <div class="diag-brief">
+              <div class="diag-line"><span>端到端估算</span><b id="briefLatency">—</b></div>
+              <div class="diag-line"><span>采集实际（EC / NS / AGC）</span><b id="briefConstraints">— / — / —</b></div>
+              <div class="diag-line"><span>采样率 · 限幅</span><b id="briefRate">—</b></div>
+            </div>
+            <button class="btn-link" id="diagMore" type="button">查看完整诊断</button>
+          </div>
+
+          <footer class="foot">
+            <p>听力保护：常见听力学建议为单次 ≤60 分钟、实际音量不超过系统 60%，非医疗标准；出现耳鸣或不适请立即停止。</p>
+            <p>音频只在本机浏览器内处理，不上传、不存储。停止后立即释放麦克风。页面托管在 GitHub Pages，平台可能记录常规访问日志（IP、时间、请求路径），不含音频；不接入任何第三方统计。</p>
+            <p>页面切到后台或锁屏会中断音频，这是系统行为，回来需手动恢复。</p>
+          </footer>
+        </section>
+
+        <!-- ======= 视图 C：错误 ======= -->
+        <section id="viewError" class="error-view" hidden>
+          <div class="err-icon" aria-hidden="true">!</div>
+          <span class="err-code" id="errCode">PERMISSION_DENIED</span>
+          <h2 id="errTitle">麦克风权限被拒绝</h2>
+          <p id="errDesc"></p>
+          <div class="err-block" id="errPaths"></div>
+          <p class="err-hint" id="errHint"></p>
+          <footer class="foot">
+            <p id="errFootNote">本次失败没有采集或播放任何音频，麦克风保持关闭。检查设置后可直接重试，不需要刷新页面。</p>
+          </footer>
+        </section>
+      </main>
+
+      <!-- 挂起覆盖层 -->
+      <div class="veil" id="pauseVeil" hidden>
+        <div class="veil-card" role="alertdialog" aria-labelledby="pauseTitle" aria-describedby="pauseDesc">
+          <div class="veil-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><rect x="7" y="5" width="3.4" height="14" rx="1.4" /><rect x="13.6" y="5" width="3.4" height="14" rx="1.4" /></svg>
+          </div>
+          <h2 id="pauseTitle">已暂停</h2>
+          <p id="pauseDesc">
+            iOS / Android 在锁屏、切后台或来电时会中断音频，这是系统行为。点击「恢复监听」继续；恢复后增强档会自动关闭，需要重新确认。
+          </p>
+          <div class="veil-actions">
+            <button class="btn" data-kind="resume" id="veilResume" type="button">恢复监听</button>
+            <button class="veil-text" id="veilStop" type="button">停止监听并释放麦克风</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 请求中 / 切换中覆盖层 -->
+      <div class="veil" id="waitVeil" hidden>
+        <div class="veil-card veil-card-center" role="status" aria-live="polite">
+          <div class="veil-row">
+            <span class="veil-spin" aria-hidden="true"></span>
+            <b id="waitTitle">正在切换采集设置…</b>
+          </div>
+          <p id="waitDesc">切换期间会静音约 1 秒，这是重建麦克风采集链路的正常现象。</p>
+        </div>
+      </div>
+
+      <!-- 底部固定控制区 -->
+      <div class="bottom" id="bottom">
+        <div id="gainBlock">
+          <div class="gain-head">
+            <span class="gain-label">主增益</span>
+            <span class="gain-readout" id="gainReadout">−6.0 dB</span>
+          </div>
+          <div class="slider-wrap" id="sliderWrap">
+            <div class="track-deco" aria-hidden="true">
+              <span class="td-fill"></span>
+              <span class="td-risk"></span>
+              <span class="td-zero"></span>
+              <span class="td-cap"></span>
+            </div>
+            <input
+              class="slider"
+              id="gain"
+              type="range"
+              min="-40"
+              max="6"
+              step="0.5"
+              value="-6"
+              aria-label="主增益"
+              aria-valuetext="−6 dB，安全上限 +6 dB"
+            />
+          </div>
+          <div class="slider-scale" aria-hidden="true">
+            <span>−40 dB</span><span class="szero">0</span><span id="scaleMax">上限 +6</span>
+          </div>
+          <div class="risklines" id="riskLine" hidden></div>
+        </div>
+
+        <div class="bottom-actions">
+          <button class="btn-ghost" id="btnSecondary" type="button" hidden>停止</button>
+          <button class="btn" data-kind="start" id="btnPrimary" type="button">开始监听</button>
+        </div>
+        <p class="hint-line" id="hintLine">首次会弹出麦克风授权；建议先戴上耳机</p>
+      </div>
+
+      <!-- 增强二次确认 -->
+      <div class="sheet-layer" id="boostSheet" hidden>
+        <div class="sheet-scrim" data-close="1"></div>
+        <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="boostTitle">
+          <div class="sheet-handle" aria-hidden="true"></div>
+          <div class="sheet-scroll">
+            <p class="kicker">高风险操作 · 需确认</p>
+            <h2 id="boostTitle">开启外放增强？</h2>
+            <p class="sheet-lede">
+              增益上限将从 <b>+18 dB</b> 提高到 <b>+24 dB</b>，啸叫风险显著升高。开启前请确认：
+            </p>
+            <ul class="checklist">
+              <li>系统音量已降到 50% 以下；</li>
+              <li>手机与麦克风距离 ≥1.5 m；</li>
+              <li>一旦出现尖啸，立即关闭增强或改用耳机。</li>
+            </ul>
+            <p class="sheet-note">增强在切到耳机或从挂起恢复后会自动关闭，需重新确认才能再开。</p>
+          </div>
+          <div class="sheet-actions">
+            <button class="btn btn-quiet" id="boostCancel" type="button">取消</button>
+            <button class="btn btn-danger-line" id="boostConfirm" type="button">确认开启</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 延迟分档说明（D 档首次进入） -->
+      <div class="sheet-layer" id="latencySheet" hidden>
+        <div class="sheet-scrim" data-close="1"></div>
+        <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="latencySheetTitle">
+          <div class="sheet-handle" aria-hidden="true"></div>
+          <div class="sheet-scroll">
+            <p class="kicker">延迟偏高 · 一次性说明</p>
+            <h2 id="latencySheetTitle">当前延迟约 111–200 ms（D 档）</h2>
+            <p class="sheet-lede">
+              这一档会出现明显的双声和拖尾，来自浏览器与设备，页面无法消除。外放时你听到的自己的声音会比说话晚半拍，这是正常现象。
+            </p>
+            <ul class="checklist checklist-neutral">
+              <li>讲课时放慢语速，避免连续快速发言；</li>
+              <li>能改有线耳机就改，体验会明显更稳；</li>
+              <li>不要把延迟当成设备故障，也不要靠提高增益补偿。</li>
+            </ul>
+            <p class="sheet-note">延迟数值是估算（渲染 + 采集常量），未含声学传播，也不是实测值。</p>
+          </div>
+          <div class="sheet-actions">
+            <button class="btn btn-quiet" data-close="1" type="button">知道了</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 完整诊断 -->
+      <div class="sheet-layer" id="diagSheet" hidden>
+        <div class="sheet-scrim" data-close="1"></div>
+        <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="diagTitle" tabindex="-1">
+          <div class="sheet-handle" aria-hidden="true"></div>
+          <div class="sheet-scroll">
+            <h2 id="diagTitle">状态与诊断</h2>
+            <p class="sheet-lede">数值来自浏览器 <code>getSettings()</code> 回读；延迟为估算，不是实测。</p>
+
+            <div class="diag-group">
+              <h3>延迟</h3>
+              <div class="diag-rows">
+                <div class="diag-row"><span>端到端估算</span><b id="dEst">—</b></div>
+                <div class="diag-row"><span>渲染估算（base + output）</span><b id="dRender">—</b></div>
+                <div class="diag-row"><span>采集估算（常量区间）</span><b id="dCapture">30–45 ms</b></div>
+                <div class="diag-row"><span>baseLatency</span><b id="dBase">—</b></div>
+                <div class="diag-row"><span>outputLatency</span><b id="dOutput">—</b></div>
+              </div>
+            </div>
+
+            <div class="diag-group">
+              <h3>实际生效的采集约束</h3>
+              <div class="diag-rows">
+                <div class="diag-row"><span>echoCancellation</span><b id="dEc">—</b></div>
+                <div class="diag-row"><span>noiseSuppression</span><b id="dNs">—</b></div>
+                <div class="diag-row" id="dAgcRow">
+                  <span>autoGainControl <span class="tag" data-tone="warn" id="agcForceTag" hidden>浏览器强制</span></span>
+                  <b id="dAgc">—</b>
+                </div>
+                <div class="diag-row"><span>声道 · 采样率</span><b id="dCh">—</b></div>
+                <div class="diag-row"><span>采集实际采样率</span><b id="dCapRate">—</b></div>
+                <div class="diag-row"><span>输入设备</span><b id="dDevice" class="diag-device">—</b></div>
+                <div class="diag-row"><span>高通 · 限幅</span><b id="dHp">—</b></div>
+                <div class="diag-row"><span>上下文状态</span><b id="dCtx">—</b></div>
+              </div>
+            </div>
+
+            <div class="diag-group">
+              <h3>增益健康度</h3>
+              <div class="diag-rows">
+                <div class="diag-row"><span>增益实现度（输出 − 输入 − 设定）</span><b id="dAccuracy">—</b></div>
+                <div class="diag-row"><span>5 分钟增益漂移</span><b id="dDrift">—</b></div>
+              </div>
+            </div>
+
+            <p class="diag-callout">
+              <b>口径</b>：以上延迟为估算。渲染侧取 baseLatency + outputLatency，采集侧为固定区间 30–45 ms，<b>未含声学传播，也不是实测值</b>。真实延迟只能靠真机测量。
+              <br /><br />
+              <b>约束是请求不是保证</b>：以 getSettings() 回读值为准。系统自动增益（AGC）会压制放大效果，属浏览器 / 设备行为，页面无法关闭。
+            </p>
+          </div>
+          <div class="sheet-actions">
+            <button class="btn btn-quiet" data-close="1" type="button">知道了</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
+    </div>
+
+  </body>
+</html>
