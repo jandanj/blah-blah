@@ -24,7 +24,7 @@ const HINT: Record<EngineState, string> = {
   requesting: '等待浏览器授权，请在弹窗中选择「允许」。',
   ready: '正在建立音频链路…',
   running: '正在监听。建议从低音量开始，出现啸叫立即降低主增益。',
-  suspended: '音频上下文已挂起，请重新点击开始监听。',
+  suspended: '浏览器或系统暂停了音频上下文，点击「恢复监听」继续（需要一次用户手势）。',
   error: '启动失败，按上方提示处理后重试。',
   disposed: '音频核心已释放。',
 };
@@ -127,9 +127,11 @@ export function mountApp(engine: AudioEngine): void {
     startLabel.textContent =
       currentState === 'running'
         ? '停止监听'
-        : currentState === 'requesting'
-          ? '正在启动…'
-          : '开始监听';
+        : currentState === 'suspended'
+          ? '恢复监听'
+          : currentState === 'requesting'
+            ? '正在启动…'
+            : '开始监听';
   }
 
   function renderState(state: EngineState): void {
@@ -141,7 +143,7 @@ export function mountApp(engine: AudioEngine): void {
     syncStartButton();
     if (state !== 'running') {
       bannerFeedback.hidden = true;
-      if (state === 'idle' || state === 'error') {
+      if (state === 'idle' || state === 'error' || state === 'suspended') {
         heldPeakDb = -100;
         renderMeters(null);
       }
@@ -325,6 +327,8 @@ export function mountApp(engine: AudioEngine): void {
   startBtn.addEventListener('click', () => {
     if (currentState === 'running') {
       void engine.stop();
+    } else if (currentState === 'suspended') {
+      void engine.resume();
     } else {
       void engine.start();
     }

@@ -1,0 +1,324 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createEngine, type AudioEngine } from '../engine';
+import type {
+  CaptureResult,
+  EngineError,
+  EngineNotice,
+  EngineState,
+  MeterFrame,
+  ParamsSnapshot,
+} from '../types';
+import { FakePlatform, flush } from './fake-platform';
+
+interface Harness {
+  platform: FakePlatform;
+  engine: AudioEngine;
+  states: EngineState[];
+  notices: EngineNotice[];
+  params: ParamsSnapshot[];
+  meters: MeterFrame[];
+  errors: Array<EngineError | null>;
+}
+
+const engines: AudioEngine[] = [];
+
+function setup(): Harness {
+  const platform = new FakePlatform();
+  const engine = createEngine({ platform });
+  engines.push(engine);
+
+  const harness: Harness = {
+    platform,
+    engine,
+    states: [],
+    notices: [],
+    params: [],
+    meters: [],
+    errors: [],
+  };
+
+  engine.on('state', (event) => harness.states.push(event.state));
+  engine.on('notice', (notice) => harness.notices.push(notice));
+  engine.on('params', (params) => harness.params.push(params));
+  engine.on('meters', (frame) => harness.meters.push(frame));
+  engine.on('error', (error) => harness.errors.push(error));
+
+  return harness;
+}
+
+afterEach(() => {
+  for (const engine of engines.splice(0)) engine.dispose();
+  vi.useRealTimers();
+});
+
+describe('状态机迁移', () => {
+  it('start 依次进入 requesting / ready / running，stop 回到 idle 并释放采集', async () => {
+    const { engine, platform, states } = setup();
+
+    expect(engine.getDiagnostics().state).toBe('idle');
+    await engine.start();
+    expect(states).toEqual(['requesting', 'ready', 'running']);
+    expect(engine.getDiagnostics().capture?.deviceLabel).toBe('Fake Mic');
+    expect(platform.openCaptureCalls).toHaveLength(1);
+
+    await engine.stop();
+    expect(states).toEqual(['requesting', 'ready', 'running', 'idle']);
+    expect(platform.closedCaptures).toHaveLength(1);
+    expect(engine.getDiagnostics().capture).toBeNull();
+    expect(platform.timerCount).toBe(0);
+  });
+
+  it('重复 start 幂等，不会重复申请采集', async () => {
+    const { engine, platform } = setup();
+    await engine.start();
+    await engine.start();
+    expect(platform.openCaptureCalls).toHaveLength(1);
+  });
+
+  it('dispose 后拒绝启动，且状态为 disposed', async () => {
+    const { engine } = setup();
+    engine.dispose();
+    await expect(engine.start()).rejects.toMatchObject({ code: 'UNKNOWN' });
+    expect(engine.getDiagnostics().state).toBe('disposed');
+  });
+});
+
+describe('错误归一', () => {
+  it('NotFoundError → NO_DEVICE 并进入 error', async () => {
+    const { engine, platform, errors } = setup();
+    platform.openCaptureImpl = async () => {
+      const error = new Error('Requested device not found');
+      error.name = 'NotFoundError';
+      throw error;
+    };
+
+    await engine.start();
+    expect(engine.getDiagnostics().state).toBe('error');
+    expect(errors.at(-1)).toMatchObject({ code: 'NO_DEVICE', retryable: true });
+  });
+
+  it('非安全上下文阻断启动', async () => {
+    const { engine, platform, errors } = setup();
+    platform.secure = false;
+    await engine.start();
+    expect(errors.at(-1)?.code).toBe('INSECURE_CONTEXT');
+    expect(engine.getDiagnostics().state).toBe('error');
+    expect(platform.openCaptureCalls).toHaveLength(0);
+  });
+
+  it('不支持的浏览器阻断启动', async () => {
+    const { engine, platform, errors } = setup();
+    platform.supported = false;
+    await engine.start();
+    expect(errors.at(-1)?.code).toBe('UNSUPPORTED_BROWSER');
+  });
+
+  it('设备被占用归一到 DEVICE_BUSY', async () => {
+    const { engine, platform, errors } = setup();
+    platform.openCaptureImpl = async () => {
+      const error = new Error('Device in use');
+      error.name = 'NotReadableError';
+      throw error;
+    };
+    await engine.start();
+    expect(errors.at(-1)?.code).toBe('DEVICE_BUSY');
+  });
+});
+
+describe('增益与反馈守卫', () => {
+  it('按模式夹紧增益并发出 GAIN_LIMITED', async () => {
+    const { engine, notices } = setup();
+    await engine.start();
+
+    engine.setGain(99);
+    expect(engine.getDiagnostics().gainDb).toBe(6);
+    expect(notices.map((notice) => notice.code)).toContain('GAIN_LIMITED');
+
+    engine.setGain(-99);
+    expect(engine.getDiagnostics().gainDb).toBe(-40);
+
+    await engine.setMonitorMode('speaker');
+    expect(notices.map((notice) => notice.code)).toContain('MODE_SPEAKER');
+    expect(engine.getDiagnostics().maxGainDb).toBe(-2);
+
+    engine.setGain(99);
+    expect(engine.getDiagnostics().gainDb).toBe(-2);
+  });
+
+  it('持续高电平触发反馈守卫并自动回调 3 dB', async () => {
+    vi.useFakeTimers();
+    const { engine, platform, notices, meters } = setup();
+    platform.analyseResult = { rmsDb: -3, peakDb: -2 };
+
+    await engine.start();
+    for (let index = 0; index < 40; index += 1) {
+      vi.advanceTimersByTime(33);
+      platform.tick();
+    }
+
+    expect(meters.at(-1)?.feedbackRisk).toBe(true);
+    expect(engine.getDiagnostics().gainDb).toBe(-9);
+    expect(notices.map((notice) => notice.code)).toContain('FEEDBACK_GUARD');
+  });
+
+  it('电平低于阈值时不误触发守卫', async () => {
+    vi.useFakeTimers();
+    const { engine, platform, notices } = setup();
+    platform.analyseResult = { rmsDb: -30, peakDb: -24 };
+
+    await engine.start();
+    for (let index = 0; index < 40; index += 1) {
+      vi.advanceTimersByTime(33);
+      platform.tick();
+    }
+
+    expect(engine.getDiagnostics().gainDb).toBe(-6);
+    expect(notices.map((notice) => notice.code)).not.toContain('FEEDBACK_GUARD');
+  });
+});
+
+describe('token 竞态', () => {
+  it('start 进行中 stop，迟到的采集结果会被关闭且不进入 running', async () => {
+    const { engine, platform, states } = setup();
+    let resolveCapture: ((result: CaptureResult) => void) | null = null;
+    platform.openCaptureImpl = () =>
+      new Promise<CaptureResult>((resolve) => {
+        resolveCapture = resolve;
+      });
+
+    const startPromise = engine.start();
+    await flush();
+    expect(platform.openCaptureCalls).toHaveLength(1);
+
+    await engine.stop();
+    const late = platform.createCaptureResult();
+    resolveCapture!(late);
+    await startPromise;
+
+    expect(engine.getDiagnostics().state).toBe('idle');
+    expect(platform.closedCaptures).toContain(late.handle);
+    expect(states).not.toContain('running');
+  });
+
+  it('stop 后旧的采集结束事件不再触发恢复', async () => {
+    const { engine, platform } = setup();
+    await engine.start();
+    const handle = platform.lastCaptureHandle!;
+    await engine.stop();
+
+    platform.emitCaptureEnded(handle);
+    await flush();
+
+    expect(platform.openCaptureCalls).toHaveLength(1);
+    expect(engine.getDiagnostics().state).toBe('idle');
+  });
+});
+
+describe('挂起自愈', () => {
+  it('上下文 suspended 时真正进入 suspended，resume 后增益与诊断延续', async () => {
+    const { engine, platform, states } = setup();
+    await engine.start();
+    engine.setGain(-12);
+    const gainBefore = engine.getDiagnostics().gainDb;
+
+    platform.allowResume = false;
+    platform.setContextState('suspended');
+
+    expect(states).toContain('suspended');
+    expect(engine.getDiagnostics().state).toBe('suspended');
+    expect(engine.getDiagnostics().contextState).toBe('suspended');
+    expect(engine.getDiagnostics().capture?.deviceLabel).toBe('Fake Mic');
+    expect(engine.getDiagnostics().gainDb).toBe(gainBefore);
+    expect(platform.timerCount).toBe(0);
+
+    platform.allowResume = true;
+    await expect(engine.resume()).resolves.toBe(true);
+    expect(engine.getDiagnostics().state).toBe('running');
+    expect(engine.getDiagnostics().gainDb).toBe(gainBefore);
+    expect(platform.closedCaptures).toHaveLength(0);
+  });
+
+  it('浏览器允许时可自动恢复，无需用户手势', async () => {
+    const { engine, platform, states } = setup();
+    await engine.start();
+
+    platform.allowResume = true;
+    platform.setContextState('suspended');
+    await flush();
+
+    expect(states).toContain('suspended');
+    expect(states.at(-1)).toBe('running');
+    expect(engine.getDiagnostics().state).toBe('running');
+  });
+
+  it('interrupted 状态同样进入 suspended，并保留可恢复入口', async () => {
+    const { engine, platform } = setup();
+    await engine.start();
+    platform.allowResume = false;
+    platform.setContextState('interrupted');
+
+    expect(engine.getDiagnostics().state).toBe('suspended');
+    expect(engine.getDiagnostics().contextState).toBe('interrupted');
+
+    platform.allowResume = true;
+    await expect(engine.resume()).resolves.toBe(true);
+    expect(engine.getDiagnostics().state).toBe('running');
+  });
+
+  it('挂起时调用 start 等价于恢复，不会重建采集', async () => {
+    const { engine, platform } = setup();
+    await engine.start();
+    platform.allowResume = false;
+    platform.setContextState('suspended');
+    const callsBefore = platform.openCaptureCalls.length;
+
+    platform.allowResume = true;
+    await engine.start();
+
+    expect(engine.getDiagnostics().state).toBe('running');
+    expect(platform.openCaptureCalls).toHaveLength(callsBefore);
+  });
+});
+
+describe('模式切换与通知码', () => {
+  it('切外放重新申请失败时回滚模式并发出 MODE_EC_FAILED', async () => {
+    const { engine, platform, notices } = setup();
+    await engine.start();
+
+    platform.openCaptureImpl = async () => {
+      const error = new Error('permission denied');
+      error.name = 'NotAllowedError';
+      throw error;
+    };
+
+    await engine.setMonitorMode('speaker');
+
+    expect(engine.getDiagnostics().mode).toBe('headphone');
+    expect(engine.getDiagnostics().state).toBe('running');
+    expect(notices.map((notice) => notice.code)).toContain('MODE_EC_FAILED');
+  });
+
+  it('采集约束降级时发出 CONSTRAINT_DEGRADED', async () => {
+    const { engine, platform, notices } = setup();
+    platform.degraded = true;
+
+    await engine.start();
+
+    expect(notices.map((notice) => notice.code)).toContain('CONSTRAINT_DEGRADED');
+    expect(engine.getDiagnostics().capture?.degraded).toBe(true);
+  });
+
+  it('设备中断后自动恢复采集并发出 CAPTURE_RECOVERED', async () => {
+    const { engine, platform, notices } = setup();
+    await engine.start();
+    const first = platform.lastCaptureHandle!;
+
+    platform.emitCaptureEnded(first);
+    await flush();
+
+    expect(platform.openCaptureCalls).toHaveLength(2);
+    expect(platform.closedCaptures).toContain(first);
+    expect(notices.map((notice) => notice.code)).toContain('CAPTURE_RECOVERED');
+    expect(engine.getDiagnostics().state).toBe('running');
+  });
+});

@@ -4,6 +4,7 @@ import type {
   CaptureResult,
   CaptureSettings,
   ContextInfo,
+  ContextState,
   NodeHandle,
   OutputHint,
   Platform,
@@ -46,6 +47,18 @@ function round1(value: number): number {
   return Math.round(value * 10) / 10;
 }
 
+function normalizeContextState(state: string): ContextState {
+  switch (state) {
+    case 'running':
+    case 'suspended':
+    case 'interrupted':
+    case 'closed':
+      return state;
+    default:
+      return 'unknown';
+  }
+}
+
 /**
  * WebAudioAdapter：唯一直接接触 AudioContext / getUserMedia 的模块。
  * 对外只返回不透明句柄，核心与 UI 都拿不到 AudioNode。
@@ -56,7 +69,9 @@ export class WebAudioPlatform implements Platform {
   private context: AudioContext | null = null;
   private readonly captures = new Map<CaptureHandle, CaptureRecord>();
   private readonly deviceHandlers = new Set<() => void>();
+  private readonly contextHandlers = new Set<(state: ContextState) => void>();
   private deviceListenerAttached = false;
+  private contextListenerAttached = false;
 
   isSupported(): boolean {
     return (
@@ -80,8 +95,11 @@ export class WebAudioPlatform implements Platform {
       } catch {
         this.context = new Ctor({ latencyHint: 'interactive' });
       }
+      this.contextListenerAttached = false;
     }
+    this.attachContextListener();
     if (this.context.state !== 'running') await this.context.resume();
+    this.emitContextState();
   }
 
   async suspendContext(): Promise<void> {
@@ -91,12 +109,21 @@ export class WebAudioPlatform implements Platform {
   async closeContext(): Promise<void> {
     const context = this.context;
     this.context = null;
-    if (context && context.state !== 'closed') await context.close();
+    if (context) {
+      if (this.contextListenerAttached) {
+        context.removeEventListener('statechange', this.handleContextStateChange);
+        this.contextListenerAttached = false;
+      }
+      if (context.state !== 'closed') await context.close();
+    }
+    this.emitContextState();
   }
 
   contextInfo(): ContextInfo {
     const context = this.context;
-    if (!context) return { sampleRate: 0, baseLatencyMs: null, outputLatencyMs: null, state: 'closed' };
+    if (!context) {
+      return { sampleRate: 0, baseLatencyMs: null, outputLatencyMs: null, state: 'closed' };
+    }
     try {
       const base = typeof context.baseLatency === 'number' ? context.baseLatency * 1000 : null;
       const output = (context as LatencyContext).outputLatency;
@@ -104,11 +131,18 @@ export class WebAudioPlatform implements Platform {
         sampleRate: context.sampleRate,
         baseLatencyMs: base === null ? null : round1(base),
         outputLatencyMs: typeof output === 'number' ? round1(output * 1000) : null,
-        state: context.state,
+        state: normalizeContextState(context.state),
       };
     } catch {
       return { sampleRate: 0, baseLatencyMs: null, outputLatencyMs: null, state: 'unknown' };
     }
+  }
+
+  onContextStateChange(handler: (state: ContextState) => void): () => void {
+    this.contextHandlers.add(handler);
+    return () => {
+      this.contextHandlers.delete(handler);
+    };
   }
 
   async openCapture(request: CaptureRequest): Promise<CaptureResult> {
@@ -312,6 +346,22 @@ export class WebAudioPlatform implements Platform {
   private readonly handleDeviceChange = (): void => {
     for (const handler of [...this.deviceHandlers]) handler();
   };
+
+  private attachContextListener(): void {
+    if (!this.context || this.contextListenerAttached) return;
+    this.context.addEventListener('statechange', this.handleContextStateChange);
+    this.contextListenerAttached = true;
+  }
+
+  private readonly handleContextStateChange = (): void => {
+    this.emitContextState();
+  };
+
+  private emitContextState(): void {
+    if (this.contextHandlers.size === 0) return;
+    const state = this.contextInfo().state;
+    for (const handler of [...this.contextHandlers]) handler(state);
+  }
 
   private requireContext(): AudioContext {
     if (!this.context) throw new DOMException('AudioContext is not initialized', 'InvalidStateError');

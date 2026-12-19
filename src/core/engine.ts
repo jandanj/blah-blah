@@ -13,6 +13,7 @@ import {
 import type {
   CaptureHandle,
   CaptureSettings,
+  ContextState,
   Diagnostics,
   EngineEventMap,
   EngineNotice,
@@ -61,15 +62,20 @@ export class AudioEngine {
   private diagnosticsStop: (() => void) | null = null;
   private captureEndedStop: (() => void) | null = null;
   private deviceChangeStop: (() => void) | null = null;
+  private contextStateStop: (() => void) | null = null;
 
   private token = 0;
   private disposed = false;
   private recovering = false;
+  private autoResumeInFlight = false;
   private lastGainNoticeAt = 0;
 
   constructor(options: EngineOptions) {
     this.platform = options.platform;
     this.options = options;
+    this.contextStateStop = this.platform.onContextStateChange((state) => {
+      this.handleContextState(state);
+    });
   }
 
   on<K extends keyof EngineEventMap>(
@@ -91,6 +97,10 @@ export class AudioEngine {
   async start(deviceId?: string): Promise<void> {
     if (this.disposed) throw createError('UNKNOWN', 'engine disposed');
     if (this.state === 'running' || this.state === 'requesting') return;
+    if (this.state === 'suspended') {
+      await this.resume();
+      return;
+    }
 
     const token = ++this.token;
     this.setState('requesting');
@@ -163,6 +173,31 @@ export class AudioEngine {
       /* 挂起失败不影响停止流程 */
     }
     this.emitDiagnostics();
+  }
+
+  /**
+   * 从挂起态恢复。必须在用户手势内调用（iOS/Safari 的自动播放策略要求）。
+   * 音频图与增益在挂起期间保持不动，恢复后参数与诊断延续。
+   */
+  async resume(): Promise<boolean> {
+    if (this.disposed) return false;
+    if (this.state === 'running') return true;
+    if (this.state !== 'suspended') return false;
+    try {
+      await this.platform.ensureContext();
+    } catch {
+      this.emitDiagnostics();
+      return false;
+    }
+    if (this.platform.contextInfo().state !== 'running') {
+      this.emitDiagnostics();
+      return false;
+    }
+    if (this.state === 'suspended') {
+      this.setState('running');
+      this.startMeterLoop();
+    }
+    return true;
   }
 
   setGain(db: number, rampMs = GAIN_RAMP_MS): void {
@@ -265,6 +300,8 @@ export class AudioEngine {
     if (this.disposed) return;
     this.token += 1;
     this.releaseResources();
+    this.contextStateStop?.();
+    this.contextStateStop = null;
     this.emit('state', { state: 'disposed', previous: this.state });
     this.state = 'disposed';
     this.disposed = true;
@@ -320,6 +357,50 @@ export class AudioEngine {
       /* 挂起失败不影响错误态展示 */
     }
     this.emitDiagnostics();
+  }
+
+  private handleContextState(state: ContextState): void {
+    if (this.disposed) return;
+
+    if (state === 'suspended' || state === 'interrupted') {
+      if (this.state !== 'running') return;
+      this.stopLoops();
+      this.setState('suspended');
+      void this.tryAutoResume();
+      return;
+    }
+
+    if (state === 'running') {
+      if (this.state !== 'suspended') return;
+      this.setState('running');
+      this.startMeterLoop();
+      return;
+    }
+
+    if (state === 'closed' && (this.state === 'running' || this.state === 'suspended')) {
+      void this.failWith(createError('DEVICE_LOST', 'AudioContext 已被浏览器关闭'));
+    }
+  }
+
+  /** 系统抢占后先尝试一次自动恢复；失败则保持 suspended，等用户手势点「恢复监听」 */
+  private async tryAutoResume(): Promise<void> {
+    if (this.disposed || this.state !== 'suspended' || this.autoResumeInFlight) return;
+    this.autoResumeInFlight = true;
+    try {
+      await this.platform.ensureContext();
+      if (
+        !this.disposed &&
+        this.state === 'suspended' &&
+        this.platform.contextInfo().state === 'running'
+      ) {
+        this.setState('running');
+        this.startMeterLoop();
+      }
+    } catch {
+      if (!this.disposed) this.emitDiagnostics();
+    } finally {
+      this.autoResumeInFlight = false;
+    }
   }
 
   private bindCapture(): void {

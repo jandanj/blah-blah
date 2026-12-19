@@ -57,11 +57,13 @@ export interface CaptureSettings {
   degraded: boolean;
 }
 
+export type ContextState = 'running' | 'suspended' | 'interrupted' | 'closed' | 'unknown';
+
 export interface ContextInfo {
   sampleRate: number;
   baseLatencyMs: number | null;
   outputLatencyMs: number | null;
-  state: string;
+  state: ContextState;
 }
 
 export interface OutputHint {
@@ -80,7 +82,7 @@ export interface Diagnostics {
   outputLatencyMs: number | null;
   estimatedLatencyMs: number | null;
   capture: CaptureSettings | null;
-  contextState: string;
+  contextState: ContextState;
   bluetoothSuspected: boolean;
   latencyRisk: boolean;
   gainDb: number;
@@ -151,6 +153,7 @@ export interface Platform {
   suspendContext(): Promise<void>;
   closeContext(): Promise<void>;
   contextInfo(): ContextInfo;
+  onContextStateChange(handler: (state: ContextState) => void): () => void;
 
   openCapture(request: CaptureRequest): Promise<CaptureResult>;
   closeCapture(handle: CaptureHandle): void;
