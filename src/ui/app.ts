@@ -1,5 +1,6 @@
 import type { AudioEngine } from '../core/engine';
 import { levelToRatio } from '../core/params';
+import { formatLatencyRange } from './latency';
 import type {
   Diagnostics,
   EngineError,
@@ -63,6 +64,8 @@ function contextLabel(state: string): string {
 export function mountApp(engine: AudioEngine): void {
   const status = $('status');
   const statusText = $('statusText');
+  const latencyBadge = $('latencyBadge');
+  const latencyValue = $('latencyValue');
   const startBtn = $<HTMLButtonElement>('startBtn');
   const startLabel = $('startLabel');
   const startHint = $('startHint');
@@ -200,12 +203,19 @@ export function mountApp(engine: AudioEngine): void {
           ? '—'
           : '浏览器未提供'
         : formatMs(diag.outputLatencyMs);
-    diagEstLatency.textContent =
-      diag.renderLatencyMs === null
-        ? '—'
-        : `${formatMs(diag.renderLatencyMs + diag.captureLatencyMinMs)}–${formatMs(
-            diag.renderLatencyMs + diag.captureLatencyMaxMs,
-          )}（未含实测）`;
+    const latencyText = formatLatencyRange(
+      diag.renderLatencyMs,
+      diag.captureLatencyMinMs,
+      diag.captureLatencyMaxMs,
+    );
+    const hasLatency = diag.renderLatencyMs !== null;
+    latencyBadge.dataset.ready = hasLatency ? 'true' : 'false';
+    latencyValue.textContent = hasLatency ? `≈ ${latencyText}` : latencyText;
+    latencyBadge.title = hasLatency
+      ? `端到端延迟估算 ≈ ${latencyText}（渲染 ${formatMs(diag.renderLatencyMs)} + 采集 ${diag.captureLatencyMinMs}–${diag.captureLatencyMaxMs} ms），未含声学传播`
+      : '尚未建立音频上下文；开始监听后显示端到端延迟估算，未含声学传播';
+
+    diagEstLatency.textContent = hasLatency ? `${latencyText}（未含实测）` : '—';
     diagRenderLatency.textContent = formatMs(diag.renderLatencyMs);
     diagCaptureLatency.textContent = `${diag.captureLatencyMinMs}–${diag.captureLatencyMaxMs} ms（常量）`;
     diagContextState.textContent = contextLabel(diag.contextState);

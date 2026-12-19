@@ -156,6 +156,47 @@ h1 {
   flex: none;
 }
 
+.status-cluster {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+}
+
+.latency-badge {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  padding: 7px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(94, 234, 212, 0.24);
+  background: rgba(45, 212, 191, 0.07);
+  color: #c9f9ef;
+  white-space: nowrap;
+  flex: none;
+}
+
+.latency-badge[data-ready="false"] {
+  border-color: var(--line);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--muted);
+}
+
+.latency-value {
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+
+.latency-note {
+  font-size: 9.5px;
+  line-height: 1.15;
+  color: var(--muted);
+  letter-spacing: 0.01em;
+}
+
 .status-dot {
   width: 8px;
   height: 8px;
@@ -1201,6 +1242,18 @@ h2 {
   .status {
     padding: 7px 12px;
     font-size: 12px;
+  }
+}
+
+@media (max-width: 720px) {
+  .topbar {
+    flex-wrap: wrap;
+    row-gap: 10px;
+  }
+
+  .status-cluster {
+    width: 100%;
+    justify-content: space-between;
   }
 }
 

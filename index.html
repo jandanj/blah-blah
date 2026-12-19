@@ -24,9 +24,20 @@
             <h1>叭叭之声</h1>
           </div>
         </div>
-        <div class="status" id="status" data-state="idle" role="status" aria-live="polite">
-          <span class="status-dot" aria-hidden="true"></span>
-          <span id="statusText">未开始</span>
+        <div class="status-cluster">
+          <div class="status" id="status" data-state="idle" role="status" aria-live="polite">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="statusText">未开始</span>
+          </div>
+          <div
+            class="latency-badge"
+            id="latencyBadge"
+            data-ready="false"
+            title="端到端延迟估算（渲染 + 采集），未含声学传播；详情见状态与诊断"
+          >
+            <span class="latency-value" id="latencyValue">— ms</span>
+            <span class="latency-note">端到端估算 · 未含声学传播</span>
+          </div>
         </div>
       </header>
 
