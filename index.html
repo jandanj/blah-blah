@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b0d10" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%2313161b'/%3E%3Cg fill='%23ff7a45'%3E%3Crect x='9' y='12' width='3' height='8' rx='1.5'/%3E%3Crect x='14.5' y='8' width='3' height='16' rx='1.5'/%3E%3Crect x='20' y='11' width='3' height='10' rx='1.5'/%3E%3C/g%3E%3C/svg%3E"
+    />
+    <meta
+      name="description"
+      content="叭叭之声：基于 Web Audio API 的浏览器实时监听 demo。音频只在本机处理，不上传、不存储。"
+    />
+    <title>叭叭之声 · 实时监听 demo</title>
+  </head>
+  <body>
+    <div class="page">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+          <div class="brand-text">
+            <p class="brand-kicker">BABA VOICE / LIVE MONITOR</p>
+            <h1>叭叭之声</h1>
+          </div>
+        </div>
+        <div class="status" id="status" data-state="idle" role="status" aria-live="polite">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="statusText">未开始</span>
+        </div>
+      </header>
+
+      <div class="banners" id="banners">
+        <div class="banner banner-danger" id="bannerEnv" hidden>
+          <strong>环境不可用</strong>
+          <span id="bannerEnvText">需要通过 https 或 localhost 访问，浏览器才会开放麦克风。</span>
+        </div>
+        <div class="banner banner-danger" id="bannerFeedback" hidden>
+          <strong>疑似啸叫</strong>
+          <span>检测到持续高电平。请立即降低主增益、拉大麦克风与扬声器的距离，或改用耳机。</span>
+        </div>
+        <div class="banner banner-warn" id="bannerLatency" hidden>
+          <strong>输出延迟风险</strong>
+          <span id="bannerLatencyText">检测到蓝牙或高延迟输出设备，监听会有明显拖尾，建议改用有线耳机。</span>
+        </div>
+        <div class="banner banner-info" id="bannerSpeaker" hidden>
+          <strong>外放模式</strong>
+          <span id="bannerSpeakerText">已请求开启回声消除，音色会变（可能发闷）。请让麦克风与扬声器保持 1.5 m 以上。</span>
+        </div>
+      </div>
+
+      <main class="grid">
+        <div class="column column-main">
+          <section class="card card-control" aria-labelledby="controlTitle">
+            <div class="card-head">
+              <h2 id="controlTitle">监听控制</h2>
+              <span class="badge" id="modeBadge">耳机优先</span>
+            </div>
+            <p class="lede">授权麦克风后，声音经高通、增益与限幅处理后实时回放。</p>
+
+            <button class="primary-btn" id="startBtn" type="button">
+              <svg class="icon icon-play" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M8 5.5v13l11-6.5z" />
+              </svg>
+              <svg class="icon icon-stop" viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="6.5" y="6.5" width="11" height="11" rx="2" />
+              </svg>
+              <span id="startLabel">开始监听</span>
+            </button>
+            <p class="hint" id="startHint">首次使用会弹出麦克风授权；建议佩戴耳机，避免形成声学反馈。</p>
+
+            <div class="error-panel" id="errorPanel" role="alert" hidden tabindex="-1">
+              <div class="error-head">
+                <span class="error-code" id="errorCode"></span>
+                <strong id="errorTitle">启动失败</strong>
+              </div>
+              <p class="error-detail" id="errorDetail"></p>
+              <p class="error-action" id="errorAction"></p>
+              <button class="ghost-btn" id="retryBtn" type="button">重试</button>
+            </div>
+
+            <div class="divider" role="presentation"></div>
+
+            <div class="control-block">
+              <div class="row">
+                <label class="row-label" for="gainSlider">主增益</label>
+                <output class="readout" id="gainValue" for="gainSlider">−6.0 dB</output>
+              </div>
+              <input
+                class="slider"
+                id="gainSlider"
+                type="range"
+                min="-40"
+                max="6"
+                step="0.5"
+                value="-6"
+                aria-describedby="gainLimit"
+              />
+              <div class="row row-sub">
+                <span class="range-edge">−40 dB</span>
+                <span class="limit-note" id="gainLimit">安全上限 +6.0 dB</span>
+              </div>
+            </div>
+
+            <div class="control-block">
+              <span class="row-label" id="modeLabel">监听模式</span>
+              <div class="segmented" role="radiogroup" aria-labelledby="modeLabel">
+                <label class="segment">
+                  <input type="radio" name="monitorMode" value="headphone" checked />
+                  <span class="segment-body">
+                    <span class="segment-title">耳机优先</span>
+                    <span class="segment-desc">不开启回声消除，音色最接近原声</span>
+                  </span>
+                </label>
+                <label class="segment">
+                  <input type="radio" name="monitorMode" value="speaker" />
+                  <span class="segment-body">
+                    <span class="segment-title">外放</span>
+                    <span class="segment-desc">开启 echoCancellation，音色会变化</span>
+                  </span>
+                </label>
+              </div>
+              <p class="mode-note" id="modeNote">耳机模式切断了声学闭环，是首版最安全的用法。</p>
+            </div>
+          </section>
+
+          <section class="card card-risk" aria-labelledby="riskTitle">
+            <div class="card-head">
+              <h2 id="riskTitle">风险与使用约束</h2>
+            </div>
+            <ul class="risk-list">
+              <li>
+                <span class="risk-tag risk-tag-safe">耳机</span>
+                <div>
+                  <strong>耳机优先</strong>
+                  <p>声学闭环被物理切断，是首版唯一能可靠避免啸叫的方式。</p>
+                </div>
+              </li>
+              <li>
+                <span class="risk-tag risk-tag-warn">啸叫</span>
+                <div>
+                  <strong>软件不消除啸叫</strong>
+                  <p>只做增益上限、限幅（−6 dBFS / 20:1）与 100–120 Hz 高通；输入持续贴近满刻度时会自动回调 3 dB。</p>
+                </div>
+              </li>
+              <li>
+                <span class="risk-tag risk-tag-info">蓝牙</span>
+                <div>
+                  <strong>蓝牙延迟不承诺</strong>
+                  <p>端到端通常增加 100–300 ms。检测到蓝牙或高延迟输出时会出现警告条，建议改用有线。</p>
+                </div>
+              </li>
+            </ul>
+          </section>
+        </div>
+
+        <div class="column column-side">
+          <section class="card card-meter" aria-labelledby="meterTitle">
+            <div class="card-head">
+              <h2 id="meterTitle">输入电平</h2>
+              <span class="mono readout-lg" id="inputDb">−∞ dBFS</span>
+            </div>
+
+            <div
+              class="meter"
+              id="inputMeter"
+              role="meter"
+              aria-label="输入电平"
+              aria-valuemin="-60"
+              aria-valuemax="0"
+              aria-valuenow="-60"
+            >
+              <div class="meter-fill" id="inputFill"></div>
+              <div class="meter-peak" id="inputPeak"></div>
+              <div class="meter-grid" aria-hidden="true"></div>
+            </div>
+            <div class="meter-scale" aria-hidden="true">
+              <span>−60</span><span>−48</span><span>−36</span><span>−24</span><span>−12</span><span>0 dB</span>
+            </div>
+            <div class="meter-meta">
+              <span id="inputPeakText">峰值 −∞ dBFS</span>
+              <span class="clip-tag" id="clipTag" hidden>CLIP</span>
+            </div>
+
+            <div class="meter-sub">
+              <div class="row row-sub">
+                <span class="row-label">输出</span>
+                <span class="mono" id="outputDb">−∞ dBFS</span>
+              </div>
+              <div
+                class="meter meter-thin"
+                id="outputMeter"
+                role="meter"
+                aria-label="输出电平"
+                aria-valuemin="-60"
+                aria-valuemax="0"
+                aria-valuenow="-60"
+              >
+                <div class="meter-fill" id="outputFill"></div>
+                <div class="meter-grid" aria-hidden="true"></div>
+              </div>
+            </div>
+
+            <p class="meter-note">电平表为峰值采样（约 30 fps），用于判断增益是否过大。</p>
+          </section>
+
+          <section class="card card-diag" aria-labelledby="diagTitle">
+            <div class="card-head">
+              <h2 id="diagTitle">状态与诊断</h2>
+              <span class="badge badge-muted" id="limiterBadge">限幅常开 · −6 dBFS · 20:1</span>
+            </div>
+
+            <h3 class="diag-heading">延迟与采样率</h3>
+            <dl class="diag-grid">
+              <div class="diag-item">
+                <dt>上下文采样率</dt>
+                <dd class="mono" id="diagSampleRate">—</dd>
+              </div>
+              <div class="diag-item">
+                <dt>采集实际采样率</dt>
+                <dd class="mono" id="diagCaptureRate">—</dd>
+              </div>
+              <div class="diag-item">
+                <dt>baseLatency</dt>
+                <dd class="mono" id="diagBaseLatency">—</dd>
+              </div>
+              <div class="diag-item">
+                <dt>outputLatency</dt>
+                <dd class="mono" id="diagOutputLatency">—</dd>
+              </div>
+              <div class="diag-item">
+                <dt>估算处理+输出延迟</dt>
+                <dd class="mono" id="diagEstLatency">—</dd>
+              </div>
+              <div class="diag-item">
+                <dt>音频上下文状态</dt>
+                <dd class="mono" id="diagContextState">—</dd>
+              </div>
+            </dl>
+
+            <h3 class="diag-heading">实际生效的采集约束</h3>
+            <dl class="diag-grid">
+              <div class="diag-item">
+                <dt>echoCancellation</dt>
+                <dd class="mono" id="diagEC">—</dd>
+              </div>
+              <div class="diag-item">
+                <dt>noiseSuppression</dt>
+                <dd class="mono" id="diagNS">—</dd>
+              </div>
+              <div class="diag-item">
+                <dt>autoGainControl</dt>
+                <dd class="mono" id="diagAGC">—</dd>
+              </div>
+              <div class="diag-item">
+                <dt>声道数</dt>
+                <dd class="mono" id="diagChannels">—</dd>
+              </div>
+              <div class="diag-item diag-item-wide">
+                <dt>输入设备</dt>
+                <dd id="diagDevice">—</dd>
+              </div>
+              <div class="diag-item">
+                <dt>高通滤波</dt>
+                <dd class="mono" id="diagHighPass">—</dd>
+              </div>
+            </dl>
+
+            <p class="diag-note" id="diagNote">
+              约束是「请求」不是「保证」，以上为 track.getSettings() 回读的实际值；outputLatency 部分浏览器不提供。
+            </p>
+          </section>
+        </div>
+      </main>
+
+      <footer class="footer">
+        <p>音频只在本机浏览器内处理，不上传、不存储。停止监听后立即释放麦克风。</p>
+        <p class="footer-muted">
+          已知边界：不承诺消除声学啸叫；蓝牙设备延迟仅提示不优化；移动端锁屏/切后台会中断声音。
+        </p>
+        <p class="footer-muted">
+          架构：音频核心与 UI 解耦，核心只暴露命令与事件，平台能力经 WebAudioAdapter 注入。
+        </p>
+      </footer>
+    </div>
+
+    <div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

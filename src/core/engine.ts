@@ -1,0 +1,496 @@
+import { createError, normalizeError } from './errors';
+import { AudioChain } from './graph';
+import { FeedbackGuard } from './meters';
+import {
+  clampGain,
+  GAIN_DEFAULT_DB,
+  GAIN_MAX_DB,
+  GAIN_MIN_DB,
+  GAIN_RAMP_MS,
+  HIGH_PASS_HZ,
+  MODE_RAMP_MS,
+} from './params';
+import type {
+  CaptureHandle,
+  CaptureSettings,
+  Diagnostics,
+  EngineEventMap,
+  EngineNotice,
+  EngineOptions,
+  EngineState,
+  MeterFrame,
+  MonitorMode,
+  NoticeCode,
+  OutputHint,
+  ParamsSnapshot,
+  Platform,
+} from './types';
+
+const STATE_TRANSITIONS: Record<EngineState, EngineState[]> = {
+  idle: ['requesting', 'disposed'],
+  requesting: ['ready', 'error', 'idle', 'disposed'],
+  ready: ['running', 'error', 'idle', 'disposed'],
+  running: ['suspended', 'error', 'idle', 'disposed'],
+  suspended: ['running', 'requesting', 'error', 'idle', 'disposed'],
+  error: ['requesting', 'idle', 'disposed'],
+  disposed: [],
+};
+
+const METER_INTERVAL_MS = 33;
+const DIAGNOSTICS_INTERVAL_MS = 2000;
+
+type Listener = (payload: unknown) => void;
+
+export class AudioEngine {
+  private readonly platform: Platform;
+  private readonly options: EngineOptions;
+  private readonly listeners = new Map<keyof EngineEventMap, Set<Listener>>();
+  private readonly guard = new FeedbackGuard();
+
+  private state: EngineState = 'idle';
+  private mode: MonitorMode = 'headphone';
+  private gainDb = GAIN_DEFAULT_DB.headphone;
+  private chain: AudioChain | null = null;
+  private capture: CaptureHandle | null = null;
+  private settings: CaptureSettings | null = null;
+  private outputHints: OutputHint[] = [];
+  private lastDeviceId: string | undefined;
+  private echoCancellationRequested = false;
+
+  private meterStop: (() => void) | null = null;
+  private diagnosticsStop: (() => void) | null = null;
+  private captureEndedStop: (() => void) | null = null;
+  private deviceChangeStop: (() => void) | null = null;
+
+  private token = 0;
+  private disposed = false;
+  private recovering = false;
+  private lastGainNoticeAt = 0;
+
+  constructor(options: EngineOptions) {
+    this.platform = options.platform;
+    this.options = options;
+  }
+
+  on<K extends keyof EngineEventMap>(
+    event: K,
+    handler: (payload: EngineEventMap[K]) => void,
+  ): () => void {
+    let set = this.listeners.get(event);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(event, set);
+    }
+    const listener = handler as Listener;
+    set.add(listener);
+    return () => {
+      this.listeners.get(event)?.delete(listener);
+    };
+  }
+
+  async start(deviceId?: string): Promise<void> {
+    if (this.disposed) throw createError('UNKNOWN', 'engine disposed');
+    if (this.state === 'running' || this.state === 'requesting') return;
+
+    const token = ++this.token;
+    this.setState('requesting');
+    this.emit('error', null);
+
+    try {
+      if (!this.platform.isSecureContext()) throw createError('INSECURE_CONTEXT');
+      if (!this.platform.isSupported()) throw createError('UNSUPPORTED_BROWSER');
+
+      await this.platform.ensureContext();
+      if (token !== this.token) return;
+
+      const wantEchoCancellation = this.mode === 'speaker';
+      const result = await this.platform.openCapture({
+        deviceId,
+        echoCancellation: wantEchoCancellation,
+        monitorMode: this.mode,
+      });
+      if (token !== this.token) {
+        this.platform.closeCapture(result.handle);
+        return;
+      }
+
+      this.capture = result.handle;
+      this.settings = result.settings;
+      this.echoCancellationRequested = wantEchoCancellation;
+      this.lastDeviceId = deviceId;
+
+      this.chain = new AudioChain(
+        this.platform,
+        result.handle,
+        HIGH_PASS_HZ[this.mode],
+        this.gainDb,
+      );
+      this.chain.build();
+      this.setState('ready');
+
+      this.bindCapture();
+      this.subscribeDeviceChange();
+
+      await this.platform.ensureContext();
+      if (token !== this.token) return;
+
+      this.setState('running');
+      this.startMeterLoop();
+      void this.refreshOutputHints();
+
+      if (result.settings.degraded) {
+        this.notice(
+          'CONSTRAINT_DEGRADED',
+          '采集参数已降级',
+          '设备不接受 48 kHz / 单声道等严格约束，已使用设备支持的参数，实际值见诊断。',
+        );
+      }
+      this.emitDiagnostics();
+    } catch (error) {
+      if (token !== this.token) return;
+      await this.failWith(error);
+    }
+  }
+
+  async stop(): Promise<void> {
+    if (this.disposed) return;
+    this.token += 1;
+    this.releaseResources();
+    if (this.state !== 'idle') this.setState('idle');
+    try {
+      await this.platform.suspendContext();
+    } catch {
+      /* 挂起失败不影响停止流程 */
+    }
+    this.emitDiagnostics();
+  }
+
+  setGain(db: number, rampMs = GAIN_RAMP_MS): void {
+    if (this.disposed) return;
+    const max = GAIN_MAX_DB[this.mode];
+    const clamped = clampGain(this.mode, db);
+    if (db > max) {
+      const now = Date.now();
+      if (now - this.lastGainNoticeAt > 1500) {
+        this.lastGainNoticeAt = now;
+        this.notice(
+          'GAIN_LIMITED',
+          '已到安全上限',
+          `${this.mode === 'speaker' ? '外放' : '耳机'}模式主增益上限 ${max.toFixed(1)} dB。继续增大只会增加啸叫与破音风险。`,
+        );
+      }
+    }
+    if (clamped === this.gainDb) return;
+    this.gainDb = clamped;
+    this.chain?.setGainDb(clamped, rampMs);
+    this.emitParams();
+  }
+
+  async setMonitorMode(mode: MonitorMode): Promise<void> {
+    if (this.disposed || mode === this.mode) return;
+    const previousMode = this.mode;
+    this.mode = mode;
+
+    const before = this.gainDb;
+    this.gainDb = clampGain(mode, this.gainDb);
+    this.chain?.setGainDb(this.gainDb, MODE_RAMP_MS);
+    this.chain?.setHighPass(HIGH_PASS_HZ[mode], MODE_RAMP_MS);
+    this.emitParams();
+
+    if (mode === 'speaker') {
+      this.notice(
+        'MODE_SPEAKER',
+        '已切到外放模式',
+        '将请求开启回声消除，音色会变（可能发闷）；麦克风与扬声器至少保持 1.5 m，仍建议戴耳机。',
+      );
+    }
+    if (before !== this.gainDb) {
+      this.notice(
+        'GAIN_LIMITED',
+        '增益已下调',
+        `外放模式安全上限为 ${GAIN_MAX_DB.speaker.toFixed(1)} dB，主增益已从 ${before.toFixed(1)} dB 调整到 ${this.gainDb.toFixed(1)} dB。`,
+      );
+    }
+
+    if (!this.capture || !this.settings) {
+      this.emitDiagnostics();
+      return;
+    }
+
+    const wantEchoCancellation = mode === 'speaker';
+    if (this.echoCancellationRequested === wantEchoCancellation) {
+      this.emitDiagnostics();
+      return;
+    }
+
+    try {
+      const result = await this.platform.openCapture({
+        deviceId: this.lastDeviceId,
+        echoCancellation: wantEchoCancellation,
+        monitorMode: mode,
+      });
+      if (this.disposed || this.mode !== mode) {
+        this.platform.closeCapture(result.handle);
+        return;
+      }
+      const previous = this.capture;
+      this.capture = result.handle;
+      this.settings = result.settings;
+      this.echoCancellationRequested = wantEchoCancellation;
+      this.chain?.replaceCapture(result.handle);
+      this.bindCapture();
+      this.platform.closeCapture(previous);
+      this.emitDiagnostics();
+    } catch (error) {
+      const normalized = normalizeError(error);
+      this.mode = previousMode;
+      this.gainDb = clampGain(previousMode, this.gainDb);
+      this.chain?.setGainDb(this.gainDb, MODE_RAMP_MS);
+      this.chain?.setHighPass(HIGH_PASS_HZ[previousMode], MODE_RAMP_MS);
+      this.emitParams();
+      this.emitDiagnostics();
+      this.notice(
+        'MODE_EC_FAILED',
+        '未能重新申请麦克风',
+        `回声消除未切换成功（${normalized.title}），已回到${previousMode === 'speaker' ? '外放' : '耳机'}模式，监听未中断。`,
+      );
+    }
+  }
+
+  getDiagnostics(): Diagnostics {
+    return this.buildDiagnostics();
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.token += 1;
+    this.releaseResources();
+    this.emit('state', { state: 'disposed', previous: this.state });
+    this.state = 'disposed';
+    this.disposed = true;
+    this.listeners.clear();
+    void this.platform.closeContext().catch(() => undefined);
+  }
+
+  private setState(next: EngineState): void {
+    const previous = this.state;
+    if (previous === next) return;
+    if (!STATE_TRANSITIONS[previous].includes(next)) {
+      throw new Error(`illegal state transition: ${previous} -> ${next}`);
+    }
+    this.state = next;
+    this.emit('state', { state: next, previous });
+    if (next !== 'disposed') this.emitDiagnostics();
+  }
+
+  private releaseResources(): void {
+    this.stopLoops();
+    this.captureEndedStop?.();
+    this.captureEndedStop = null;
+    this.deviceChangeStop?.();
+    this.deviceChangeStop = null;
+    this.chain?.teardown();
+    this.chain = null;
+    if (this.capture) this.platform.closeCapture(this.capture);
+    this.capture = null;
+    this.settings = null;
+    this.echoCancellationRequested = false;
+    this.guard.reset();
+  }
+
+  private async failWith(error: unknown): Promise<void> {
+    const normalized = normalizeError(error);
+    this.stopLoops();
+    this.captureEndedStop?.();
+    this.captureEndedStop = null;
+    this.deviceChangeStop?.();
+    this.deviceChangeStop = null;
+    this.chain?.teardown();
+    this.chain = null;
+    if (this.capture) this.platform.closeCapture(this.capture);
+    this.capture = null;
+    this.settings = null;
+    this.echoCancellationRequested = false;
+    this.guard.reset();
+    if (this.state !== 'error') this.setState('error');
+    this.emit('error', normalized);
+    try {
+      await this.platform.suspendContext();
+    } catch {
+      /* 挂起失败不影响错误态展示 */
+    }
+    this.emitDiagnostics();
+  }
+
+  private bindCapture(): void {
+    this.captureEndedStop?.();
+    this.captureEndedStop = null;
+    if (!this.capture) return;
+    this.captureEndedStop = this.platform.onCaptureEnded(this.capture, () => {
+      void this.recoverCapture();
+    });
+  }
+
+  /** 运行中设备被拔出/被占用：自动用默认设备恢复一次 */
+  private async recoverCapture(): Promise<void> {
+    if (this.disposed || this.recovering) return;
+    if (this.state !== 'running' && this.state !== 'ready') return;
+    this.recovering = true;
+    const token = ++this.token;
+    try {
+      const result = await this.platform.openCapture({
+        echoCancellation: this.mode === 'speaker',
+        monitorMode: this.mode,
+      });
+      if (token !== this.token || this.disposed) {
+        this.platform.closeCapture(result.handle);
+        return;
+      }
+      const previous = this.capture;
+      this.capture = result.handle;
+      this.settings = result.settings;
+      this.lastDeviceId = undefined;
+      this.echoCancellationRequested = this.mode === 'speaker';
+      this.chain?.replaceCapture(result.handle);
+      this.bindCapture();
+      if (previous) this.platform.closeCapture(previous);
+      void this.refreshOutputHints();
+      this.notice('CAPTURE_RECOVERED', '麦克风已重新连接', '已自动切换到系统默认输入设备，可继续监听。');
+      this.emitDiagnostics();
+    } catch (error) {
+      const normalized = normalizeError(error);
+      await this.failWith(createError('DEVICE_LOST', normalized.detail));
+    } finally {
+      this.recovering = false;
+    }
+  }
+
+  private subscribeDeviceChange(): void {
+    if (this.deviceChangeStop) return;
+    this.deviceChangeStop = this.platform.onDeviceChange(() => {
+      void this.refreshOutputHints();
+    });
+  }
+
+  private async refreshOutputHints(): Promise<void> {
+    try {
+      this.outputHints = await this.platform.listOutputs();
+    } catch {
+      this.outputHints = [];
+    }
+    if (!this.disposed) this.emitDiagnostics();
+  }
+
+  private startMeterLoop(): void {
+    this.stopLoops();
+    this.meterStop = this.platform.schedule(() => this.tickMeters(), METER_INTERVAL_MS);
+    this.diagnosticsStop = this.platform.schedule(() => {
+      if (this.state === 'running') this.emitDiagnostics();
+    }, DIAGNOSTICS_INTERVAL_MS);
+  }
+
+  private stopLoops(): void {
+    this.meterStop?.();
+    this.meterStop = null;
+    this.diagnosticsStop?.();
+    this.diagnosticsStop = null;
+  }
+
+  private tickMeters(): void {
+    const chain = this.chain;
+    if (!chain) return;
+    const input = chain.readInput();
+    const output = chain.readOutput();
+    const now = Date.now();
+    const guarded = this.guard.update(input.peakDb, output.peakDb, now);
+
+    if (guarded.cut) {
+      const next = clampGain(this.mode, this.gainDb - 3);
+      if (next < this.gainDb) {
+        this.gainDb = next;
+        chain.setGainDb(next, 200);
+        this.emitParams();
+        this.notice(
+          'FEEDBACK_GUARD',
+          '检测到持续高电平',
+          '可能正在啸叫，已自动回调 3 dB。请降低音量、拉大麦克风与扬声器距离，或改用耳机。',
+        );
+      }
+    }
+
+    const frame: MeterFrame = {
+      inputDb: input.rmsDb,
+      inputPeakDb: input.peakDb,
+      outputDb: output.rmsDb,
+      outputPeakDb: output.peakDb,
+      clipping: output.peakDb >= -0.2,
+      feedbackRisk: guarded.risk,
+      at: now,
+    };
+    this.emit('meters', frame);
+  }
+
+  private buildDiagnostics(): Diagnostics {
+    const context = this.platform.contextInfo();
+    const baseLatencyMs = context.baseLatencyMs;
+    const outputLatencyMs = context.outputLatencyMs;
+    const estimatedLatencyMs =
+      baseLatencyMs === null && outputLatencyMs === null
+        ? null
+        : Math.round(((baseLatencyMs ?? 0) + (outputLatencyMs ?? 0)) * 10) / 10;
+
+    const bluetoothSuspected = this.outputHints.some((hint) => hint.suspectedBluetooth);
+    const latencyRisk =
+      bluetoothSuspected || (outputLatencyMs !== null && outputLatencyMs >= 60);
+
+    return {
+      state: this.state,
+      mode: this.mode,
+      supported: this.platform.isSupported(),
+      secureContext: this.platform.isSecureContext(),
+      sampleRate: context.sampleRate || this.settings?.sampleRate || null,
+      baseLatencyMs,
+      outputLatencyMs,
+      estimatedLatencyMs,
+      capture: this.settings,
+      contextState: context.state,
+      bluetoothSuspected,
+      latencyRisk,
+      gainDb: this.gainDb,
+      maxGainDb: GAIN_MAX_DB[this.mode],
+      limiterEnabled: true,
+      highPassHz: HIGH_PASS_HZ[this.mode],
+    };
+  }
+
+  private emitDiagnostics(): void {
+    if (this.disposed) return;
+    this.emit('diagnostics', this.buildDiagnostics());
+  }
+
+  private emitParams(): void {
+    const params: ParamsSnapshot = {
+      mode: this.mode,
+      gainDb: this.gainDb,
+      maxGainDb: GAIN_MAX_DB[this.mode],
+      minGainDb: GAIN_MIN_DB,
+    };
+    this.emit('params', params);
+  }
+
+  private notice(code: NoticeCode, title: string, detail: string): void {
+    const payload: EngineNotice = { code, title, detail, at: Date.now() };
+    this.emit('notice', payload);
+  }
+
+  private emit<K extends keyof EngineEventMap>(event: K, payload: EngineEventMap[K]): void {
+    this.options.onEvent?.(event, payload);
+    const listeners = this.listeners.get(event);
+    if (!listeners) return;
+    for (const listener of [...listeners]) listener(payload);
+  }
+}
+
+export function createEngine(options: EngineOptions): AudioEngine {
+  return new AudioEngine(options);
+}
