@@ -1,13 +1,13 @@
 import { createError, normalizeError } from './errors';
 import { AudioChain } from './graph';
-import { FeedbackGuard } from './meters';
+import { FeedbackGuard, GUARD_PROFILES } from './meters';
 import {
   clampGain,
   GAIN_DEFAULT_DB,
-  GAIN_MAX_DB,
   GAIN_MIN_DB,
   GAIN_RAMP_MS,
   HIGH_PASS_HZ,
+  maxGainDb,
   MODE_RAMP_MS,
 } from './params';
 import type {
@@ -50,6 +50,7 @@ export class AudioEngine {
 
   private state: EngineState = 'idle';
   private mode: MonitorMode = 'headphone';
+  private monitorBoost = false;
   private gainDb = GAIN_DEFAULT_DB.headphone;
   private chain: AudioChain | null = null;
   private capture: CaptureHandle | null = null;
@@ -202,16 +203,22 @@ export class AudioEngine {
 
   setGain(db: number, rampMs = GAIN_RAMP_MS): void {
     if (this.disposed) return;
-    const max = GAIN_MAX_DB[this.mode];
-    const clamped = clampGain(this.mode, db);
+    const max = maxGainDb(this.mode, this.monitorBoost);
+    const clamped = clampGain(this.mode, db, this.monitorBoost);
     if (db > max) {
       const now = Date.now();
       if (now - this.lastGainNoticeAt > 1500) {
         this.lastGainNoticeAt = now;
+        const modeLabel =
+          this.mode === 'speaker'
+            ? this.monitorBoost
+              ? '外放增强档'
+              : '外放'
+            : '耳机';
         this.notice(
           'GAIN_LIMITED',
           '已到安全上限',
-          `${this.mode === 'speaker' ? '外放' : '耳机'}模式主增益上限 ${max.toFixed(1)} dB。继续增大只会增加啸叫与破音风险。`,
+          `${modeLabel}主增益上限 ${max.toFixed(1)} dB。继续增大只会增加啸叫与破音风险。`,
         );
       }
     }
@@ -221,13 +228,51 @@ export class AudioEngine {
     this.emitParams();
   }
 
+  /**
+   * 外放增强：仅在外放模式下生效，把主增益上限从 −2 dB 放宽到 0 dB。
+   * 开启后啸叫守卫切换到更敏感的档位；耳机模式调用无效。
+   */
+  setMonitorBoost(enabled: boolean): void {
+    if (this.disposed) return;
+    if (this.mode !== 'speaker') return;
+    if (this.monitorBoost === enabled) return;
+
+    this.monitorBoost = enabled;
+    this.applyGuardProfile();
+    const before = this.gainDb;
+    this.gainDb = clampGain(this.mode, this.gainDb, this.monitorBoost);
+    if (this.gainDb !== before) this.chain?.setGainDb(this.gainDb, MODE_RAMP_MS);
+    this.emitParams();
+    this.emitDiagnostics();
+
+    if (enabled) {
+      this.notice(
+        'MONITOR_BOOST_ON',
+        '外放增强已开启',
+        `主增益上限提高到 ${maxGainDb(this.mode, true).toFixed(1)} dB，啸叫风险显著升高。请降低系统音量，并让扬声器与麦克风保持 1.5 m 以上。`,
+      );
+      return;
+    }
+    const adjusted =
+      this.gainDb !== before ? `主增益已从 ${before.toFixed(1)} dB 回调到 ${this.gainDb.toFixed(1)} dB。` : '';
+    this.notice(
+      'MONITOR_BOOST_OFF',
+      '外放增强已关闭',
+      `${adjusted}主增益上限恢复 ${maxGainDb(this.mode, false).toFixed(1)} dB。`,
+    );
+  }
+
   async setMonitorMode(mode: MonitorMode): Promise<void> {
     if (this.disposed || mode === this.mode) return;
     const previousMode = this.mode;
+    const previousBoost = this.monitorBoost;
+    const wasBoost = this.monitorBoost;
     this.mode = mode;
+    if (mode === 'headphone') this.monitorBoost = false;
+    this.applyGuardProfile();
 
     const before = this.gainDb;
-    this.gainDb = clampGain(mode, this.gainDb);
+    this.gainDb = clampGain(mode, this.gainDb, this.monitorBoost);
     this.chain?.setGainDb(this.gainDb, MODE_RAMP_MS);
     this.chain?.setHighPass(HIGH_PASS_HZ[mode], MODE_RAMP_MS);
     this.emitParams();
@@ -239,11 +284,18 @@ export class AudioEngine {
         '将请求开启回声消除，音色会变（可能发闷）；麦克风与扬声器至少保持 1.5 m，仍建议戴耳机。',
       );
     }
+    if (wasBoost && !this.monitorBoost) {
+      this.notice(
+        'MONITOR_BOOST_OFF',
+        '外放增强已自动关闭',
+        '切回耳机模式后不再生效，主增益上限恢复 +6.0 dB。',
+      );
+    }
     if (before !== this.gainDb) {
       this.notice(
         'GAIN_LIMITED',
         '增益已下调',
-        `外放模式安全上限为 ${GAIN_MAX_DB.speaker.toFixed(1)} dB，主增益已从 ${before.toFixed(1)} dB 调整到 ${this.gainDb.toFixed(1)} dB。`,
+        `${mode === 'speaker' ? '外放' : '耳机'}模式安全上限为 ${maxGainDb(mode, this.monitorBoost).toFixed(1)} dB，主增益已从 ${before.toFixed(1)} dB 调整到 ${this.gainDb.toFixed(1)} dB。`,
       );
     }
 
@@ -279,7 +331,9 @@ export class AudioEngine {
     } catch (error) {
       const normalized = normalizeError(error);
       this.mode = previousMode;
-      this.gainDb = clampGain(previousMode, this.gainDb);
+      this.monitorBoost = previousBoost;
+      this.applyGuardProfile();
+      this.gainDb = clampGain(previousMode, this.gainDb, this.monitorBoost);
       this.chain?.setGainDb(this.gainDb, MODE_RAMP_MS);
       this.chain?.setHighPass(HIGH_PASS_HZ[previousMode], MODE_RAMP_MS);
       this.emitParams();
@@ -486,15 +540,16 @@ export class AudioEngine {
     const guarded = this.guard.update(input.peakDb, output.peakDb, now);
 
     if (guarded.cut) {
-      const next = clampGain(this.mode, this.gainDb - 3);
+      const next = clampGain(this.mode, this.gainDb - guarded.cutDb, this.monitorBoost);
       if (next < this.gainDb) {
+        const cut = this.gainDb - next;
         this.gainDb = next;
         chain.setGainDb(next, 200);
         this.emitParams();
         this.notice(
           'FEEDBACK_GUARD',
-          '检测到持续高电平',
-          '可能正在啸叫，已自动回调 3 dB。请降低音量、拉大麦克风与扬声器距离，或改用耳机。',
+          this.monitorBoost ? '增强档检测到持续高电平' : '检测到持续高电平',
+          `可能正在啸叫，已自动回调 ${cut.toFixed(1)} dB。请降低音量、拉大麦克风与扬声器距离，或改用耳机。`,
         );
       }
     }
@@ -527,6 +582,7 @@ export class AudioEngine {
     return {
       state: this.state,
       mode: this.mode,
+      monitorBoost: this.monitorBoost,
       supported: this.platform.isSupported(),
       secureContext: this.platform.isSecureContext(),
       sampleRate: context.sampleRate || this.settings?.sampleRate || null,
@@ -538,7 +594,7 @@ export class AudioEngine {
       bluetoothSuspected,
       latencyRisk,
       gainDb: this.gainDb,
-      maxGainDb: GAIN_MAX_DB[this.mode],
+      maxGainDb: maxGainDb(this.mode, this.monitorBoost),
       limiterEnabled: true,
       highPassHz: HIGH_PASS_HZ[this.mode],
     };
@@ -552,11 +608,16 @@ export class AudioEngine {
   private emitParams(): void {
     const params: ParamsSnapshot = {
       mode: this.mode,
+      monitorBoost: this.monitorBoost,
       gainDb: this.gainDb,
-      maxGainDb: GAIN_MAX_DB[this.mode],
+      maxGainDb: maxGainDb(this.mode, this.monitorBoost),
       minGainDb: GAIN_MIN_DB,
     };
     this.emit('params', params);
+  }
+
+  private applyGuardProfile(): void {
+    this.guard.configure(this.monitorBoost ? GUARD_PROFILES.boost : GUARD_PROFILES.normal);
   }
 
   private notice(code: NoticeCode, title: string, detail: string): void {

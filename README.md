@@ -10,9 +10,10 @@
 - 主增益滑杆：带模式相关的安全上限、参数斜坡防爆音、超限提示
 - 输入电平表（约 30 fps）与输出电平副表，含峰值保持与 CLIP 标记
 - 监听模式：耳机优先 / 外放；外放时实时重新申请麦克风并开启 `echoCancellation`
+- 外放增强（默认关闭）：仅外放模式可开，主增益上限 −2 → 0 dB；开启需二次确认，并提供常驻高风险提示
 - 状态与诊断：采样率、baseLatency、outputLatency、估算延迟、实际生效约束、设备名
 - 风险提示：外放音色变化、蓝牙/高延迟输出、输入持续过载（疑似啸叫）
-- 啸叫守卫：持续高电平 0.9 s 后自动回调 3 dB（最多 3 次，冷却 5 s）
+- 啸叫守卫：普通档持续高电平 0.9 s 后回调 3 dB（最多 3 次，冷却 5 s）；外放增强档阈值更低，0.45 s 即回调 4 dB（最多 6 次，冷却 3 s）
 - 挂起自愈：监听 `AudioContext` 的 `statechange`，系统抢占后进入 `suspended`，可自动恢复或由用户手势恢复
 - 单页、移动端可用、桌面双栏自适应
 
@@ -75,6 +76,7 @@ npm run test:watch # 监听模式
 
 - 耳机模式：高通 100 Hz，主增益上限 +6 dB
 - 外放模式：高通 120 Hz，主增益上限 −2 dB，并请求 `echoCancellation: true`
+- 外放增强：仅外放模式生效，主增益上限 0 dB；守卫阈值与回调更激进，关闭后立即回到 −2 dB
 - 采集约束默认：`noiseSuppression: false`、`autoGainControl: false`、`channelCount: 1`、`sampleRate: 48000`；约束不满足时自动降级一次，并以 `track.getSettings()` 回读值展示
 
 ## 核心契约
@@ -88,6 +90,7 @@ UI 只能通过以下命令与事件使用核心，**不会拿到 `AudioNode` / 
 | `resume()` | 从 `suspended` 恢复；需在用户手势内调用，返回是否成功 |
 | `setGain(db, rampMs?)` | 按当前模式夹紧并走参数斜坡 |
 | `setMonitorMode('headphone' \| 'speaker')` | 切换上限/高通；必要时重新申请采集以切换回声消除 |
+| `setMonitorBoost(boolean)` | 外放增强开关；仅外放模式生效，切换上限与守卫档位 |
 | `on(event, handler)` | 订阅事件，返回取消订阅函数 |
 | `getDiagnostics()` | 读取诊断快照（只读） |
 | `dispose()` | 释放全部资源与监听 |
@@ -116,8 +119,9 @@ UI 只能通过以下命令与事件使用核心，**不会拿到 `AudioNode` / 
 `npm test` 使用 Fake Platform 驱动核心，不依赖浏览器：
 
 - 状态机迁移（含幂等、dispose、错误态）
-- 增益夹紧（耳机 +6 dB / 外放 −2 dB）与 `GAIN_LIMITED`
-- 反馈守卫触发与不误触发
+- 增益夹紧（耳机 +6 dB / 外放 −2 dB / 外放增强 0 dB）与 `GAIN_LIMITED`
+- 反馈守卫触发与不误触发；普通档与增强档的阈值、判定时长、回调量差异
+- 外放增强开关上限切换、关闭恢复、切回耳机自动关闭
 - `start` 进行中 `stop` 的 token 竞态、迟到采集关闭
 - 浏览器异常到错误码的归一（权限、无设备、占用、约束、未知）
 - 通知码：`FEEDBACK_GUARD` / `MODE_SPEAKER` / `MODE_EC_FAILED` / `CAPTURE_RECOVERED` / `CONSTRAINT_DEGRADED`
@@ -126,6 +130,7 @@ UI 只能通过以下命令与事件使用核心，**不会拿到 `AudioNode` / 
 ## 已知限制
 
 - **不承诺消除声学啸叫**：只做增益上限、限幅、高通与过载回调；物理闭环无法用软件消灭。
+- **外放增强放大啸叫风险**：上限放宽到 0 dB 并提高守卫灵敏度只能缩短响应时间，不能阻止回授形成；仍建议优先使用耳机。
 - **蓝牙延迟不优化**：端到端通常增加 100–300 ms，仅通过设备名与 `outputLatency` 启发式提示，识别不保证准确。
 - 未实现「回路延迟自测」，诊断中的延迟为 `baseLatency + outputLatency` 估算。
 - iOS / Safari 的 `interrupted` 行为与锁屏策略受系统限制，锁屏/切后台仍可能中断声音。

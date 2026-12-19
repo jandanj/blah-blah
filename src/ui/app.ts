@@ -75,6 +75,12 @@ export function mountApp(engine: AudioEngine): void {
   const modeInputs = Array.from(
     document.querySelectorAll<HTMLInputElement>('input[name="monitorMode"]'),
   );
+  const boostBlock = $('boostBlock');
+  const boostToggle = $<HTMLInputElement>('boostToggle');
+  const boostWarn = $('boostWarn');
+  const boostDialog = $<HTMLDialogElement>('boostDialog');
+  const boostConfirmBtn = $<HTMLButtonElement>('boostConfirmBtn');
+  const boostCancelBtn = $<HTMLButtonElement>('boostCancelBtn');
 
   const errorPanel = $('errorPanel');
   const errorCode = $('errorCode');
@@ -160,8 +166,13 @@ export function mountApp(engine: AudioEngine): void {
     modeBadge.textContent = params.mode === 'speaker' ? '外放模式' : '耳机优先';
     modeNote.textContent =
       params.mode === 'speaker'
-        ? '外放模式请求开启 echoCancellation 抑制回授，音色会变；请保持 1.5 m 以上距离。'
+        ? params.monitorBoost
+          ? '外放增强已开启：上限 0 dB，请降低系统音量并拉开距离；出现啸叫立即关闭。'
+          : '外放模式请求开启 echoCancellation 抑制回授，音色会变；请保持 1.5 m 以上距离。'
         : '耳机模式切断了声学闭环，是首版最安全的用法。';
+    boostBlock.hidden = params.mode !== 'speaker';
+    boostToggle.checked = params.monitorBoost;
+    boostWarn.hidden = !params.monitorBoost;
     const percent = ((params.gainDb - params.minGainDb) / (max - params.minGainDb)) * 100;
     gainSlider.style.setProperty('--fill', `${Math.min(100, Math.max(0, percent))}%`);
     for (const input of modeInputs) {
@@ -238,7 +249,10 @@ export function mountApp(engine: AudioEngine): void {
     bannerSpeaker.hidden = diag.mode !== 'speaker';
     if (diag.mode === 'speaker') {
       const ec = capture?.echoCancellation;
-      if (ec === true) {
+      if (diag.monitorBoost) {
+        bannerSpeakerText.textContent =
+          '外放增强已开启（上限 0 dB），啸叫风险显著升高。请把系统音量降到 50% 以下、让扬声器与麦克风保持 1.5 m 以上；出现啸叫立即关闭增强或改用耳机。';
+      } else if (ec === true) {
         bannerSpeakerText.textContent =
           '回声消除已实际开启（音色会变化，可能发闷）。请让麦克风与扬声器保持 1.5 m 以上，仍建议戴耳机。';
       } else if (ec === false) {
@@ -316,6 +330,7 @@ export function mountApp(engine: AudioEngine): void {
   renderState(initial.state);
   renderParams({
     mode: initial.mode,
+    monitorBoost: initial.monitorBoost,
     gainDb: initial.gainDb,
     maxGainDb: initial.maxGainDb,
     minGainDb: -40,
@@ -348,6 +363,29 @@ export function mountApp(engine: AudioEngine): void {
       if (input.checked) void engine.setMonitorMode(input.value as MonitorMode);
     });
   }
+
+  boostToggle.addEventListener('change', () => {
+    if (!boostToggle.checked) {
+      engine.setMonitorBoost(false);
+      return;
+    }
+    // 先恢复视觉状态，用户确认后再真正开启
+    boostToggle.checked = false;
+    if (typeof boostDialog.showModal === 'function') {
+      boostDialog.showModal();
+    } else {
+      engine.setMonitorBoost(true);
+    }
+  });
+
+  boostConfirmBtn.addEventListener('click', () => {
+    boostDialog.close();
+    engine.setMonitorBoost(true);
+  });
+
+  boostCancelBtn.addEventListener('click', () => {
+    boostDialog.close();
+  });
 
   engine.on('state', ({ state }) => renderState(state));
   engine.on('params', renderParams);

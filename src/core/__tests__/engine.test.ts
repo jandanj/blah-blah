@@ -280,6 +280,83 @@ describe('挂起自愈', () => {
   });
 });
 
+describe('外放增强', () => {
+  it('耳机模式忽略增强请求，上限仍为 +6 dB', () => {
+    const { engine } = setup();
+
+    engine.setMonitorBoost(true);
+
+    expect(engine.getDiagnostics().monitorBoost).toBe(false);
+    expect(engine.getDiagnostics().maxGainDb).toBe(6);
+  });
+
+  it('增强开关切换上限 0 / −2 dB，并把当前增益夹紧', async () => {
+    const { engine, notices, params } = setup();
+    await engine.start();
+    await engine.setMonitorMode('speaker');
+    expect(engine.getDiagnostics().maxGainDb).toBe(-2);
+
+    engine.setMonitorBoost(true);
+    expect(engine.getDiagnostics().monitorBoost).toBe(true);
+    expect(engine.getDiagnostics().maxGainDb).toBe(0);
+    expect(params.at(-1)).toMatchObject({ monitorBoost: true, maxGainDb: 0 });
+
+    engine.setGain(99);
+    expect(engine.getDiagnostics().gainDb).toBe(0);
+    expect(notices.map((notice) => notice.code)).toContain('MONITOR_BOOST_ON');
+
+    engine.setMonitorBoost(false);
+    expect(engine.getDiagnostics().monitorBoost).toBe(false);
+    expect(engine.getDiagnostics().maxGainDb).toBe(-2);
+    expect(engine.getDiagnostics().gainDb).toBe(-2);
+    expect(notices.map((notice) => notice.code)).toContain('MONITOR_BOOST_OFF');
+  });
+
+  it('普通档对 −5 dBFS 持续电平不告警，增强档 0.66 s 内即判定并回调 4 dB', async () => {
+    vi.useFakeTimers();
+    const normal = setup();
+    normal.platform.analyseResult = { rmsDb: -8, peakDb: -5 };
+    await normal.engine.start();
+    await normal.engine.setMonitorMode('speaker');
+    for (let index = 0; index < 20; index += 1) {
+      vi.advanceTimersByTime(33);
+      normal.platform.tick();
+    }
+    expect(normal.meters.at(-1)?.feedbackRisk).toBe(false);
+    expect(normal.engine.getDiagnostics().gainDb).toBe(-6);
+    expect(normal.notices.map((notice) => notice.code)).not.toContain('FEEDBACK_GUARD');
+
+    const boost = setup();
+    boost.platform.analyseResult = { rmsDb: -8, peakDb: -5 };
+    await boost.engine.start();
+    await boost.engine.setMonitorMode('speaker');
+    boost.engine.setMonitorBoost(true);
+    for (let index = 0; index < 20; index += 1) {
+      vi.advanceTimersByTime(33);
+      boost.platform.tick();
+    }
+    expect(boost.meters.at(-1)?.feedbackRisk).toBe(true);
+    expect(boost.engine.getDiagnostics().gainDb).toBe(-10);
+    const guardNotice = boost.notices.find((notice) => notice.code === 'FEEDBACK_GUARD');
+    expect(guardNotice?.detail).toContain('4.0 dB');
+  });
+
+  it('切回耳机时自动关闭增强并恢复上限', async () => {
+    const { engine, notices } = setup();
+    await engine.start();
+    await engine.setMonitorMode('speaker');
+    engine.setMonitorBoost(true);
+    engine.setGain(0);
+
+    await engine.setMonitorMode('headphone');
+
+    expect(engine.getDiagnostics().monitorBoost).toBe(false);
+    expect(engine.getDiagnostics().maxGainDb).toBe(6);
+    expect(engine.getDiagnostics().gainDb).toBe(0);
+    expect(notices.map((notice) => notice.code)).toContain('MONITOR_BOOST_OFF');
+  });
+});
+
 describe('模式切换与通知码', () => {
   it('切外放重新申请失败时回滚模式并发出 MODE_EC_FAILED', async () => {
     const { engine, platform, notices } = setup();

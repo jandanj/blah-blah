@@ -121,6 +121,26 @@
                 </label>
               </div>
               <p class="mode-note" id="modeNote">耳机模式切断了声学闭环，是首版最安全的用法。</p>
+
+              <div class="boost-block" id="boostBlock" hidden>
+                <label class="switch-row" for="boostToggle">
+                  <span class="switch-copy">
+                    <span class="switch-title">外放增强 <span class="tag-warn">高风险</span></span>
+                    <span class="switch-desc">主增益上限 −2 → 0 dB，更容易啸叫</span>
+                  </span>
+                  <input
+                    class="switch"
+                    id="boostToggle"
+                    type="checkbox"
+                    role="switch"
+                    aria-describedby="boostWarn"
+                  />
+                </label>
+                <p class="boost-warn" id="boostWarn" hidden>
+                  增强已开启：先把系统音量降到 50% 以下，并让手机/扬声器与麦克风保持 1.5 m
+                  以上；出现啸叫立即关闭增强或改用耳机。
+                </p>
+              </div>
             </div>
           </section>
 
@@ -140,7 +160,14 @@
                 <span class="risk-tag risk-tag-warn">啸叫</span>
                 <div>
                   <strong>软件不消除啸叫</strong>
-                  <p>只做增益上限、限幅（−6 dBFS / 20:1）与 100–120 Hz 高通；输入持续贴近满刻度时会自动回调 3 dB。</p>
+                  <p>只做增益上限、限幅（−6 dBFS / 20:1）与 100–120 Hz 高通；普通档持续高电平 0.9 s 回调 3 dB，外放增强档 0.45 s 即回调 4 dB。</p>
+                </div>
+              </li>
+              <li>
+                <span class="risk-tag risk-tag-warn">增强</span>
+                <div>
+                  <strong>外放增强风险更高</strong>
+                  <p>上限放宽到 0 dB 后更容易形成声学回授。开启需二次确认，建议降低系统音量并拉开手机与麦克风距离。</p>
                 </div>
               </li>
               <li>
@@ -283,6 +310,25 @@
         </p>
       </footer>
     </div>
+
+    <dialog class="confirm-dialog" id="boostDialog" aria-labelledby="boostDialogTitle">
+      <div class="dialog-body">
+        <span class="dialog-kicker">高风险操作</span>
+        <h2 id="boostDialogTitle">开启外放增强？</h2>
+        <p class="dialog-lede">
+          主增益上限将从 −2.0 dB 提高到 0.0 dB，声学回授更容易发生，啸叫风险显著升高。
+        </p>
+        <ul class="dialog-list">
+          <li>先把系统音量降到 50% 以下；</li>
+          <li>让手机/扬声器与麦克风保持 1.5 m 以上；</li>
+          <li>出现啸叫立即关闭增强或改用耳机。</li>
+        </ul>
+        <div class="dialog-actions">
+          <button class="ghost-btn" id="boostCancelBtn" type="button">取消</button>
+          <button class="danger-btn" id="boostConfirmBtn" type="button">确认开启</button>
+        </div>
+      </div>
+    </dialog>
 
     <div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
     <script type="module" src="/src/main.ts"></script>

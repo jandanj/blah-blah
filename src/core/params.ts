@@ -6,6 +6,13 @@ export const GAIN_MAX_DB: Record<MonitorMode, number> = {
   headphone: 6,
   speaker: -2,
 };
+
+/** 外放增强档把上限放宽到 0 dB，啸叫风险显著升高 */
+export const SPEAKER_BOOST_MAX_DB = 0;
+
+export function maxGainDb(mode: MonitorMode, boost = false): number {
+  return mode === 'speaker' && boost ? SPEAKER_BOOST_MAX_DB : GAIN_MAX_DB[mode];
+}
 export const GAIN_DEFAULT_DB: Record<MonitorMode, number> = {
   headphone: -6,
   speaker: -12,
@@ -23,8 +30,8 @@ export const LIMITER_THRESHOLD_DB = -6;
 export const GAIN_RAMP_MS = 50;
 export const MODE_RAMP_MS = 120;
 
-export function clampGain(mode: MonitorMode, db: number): number {
-  const bounded = Math.min(GAIN_MAX_DB[mode], Math.max(GAIN_MIN_DB, db));
+export function clampGain(mode: MonitorMode, db: number, boost = false): number {
+  const bounded = Math.min(maxGainDb(mode, boost), Math.max(GAIN_MIN_DB, db));
   return Math.round(bounded * 2) / 2;
 }
 

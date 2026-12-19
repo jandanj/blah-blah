@@ -75,6 +75,7 @@ export interface OutputHint {
 export interface Diagnostics {
   state: EngineState;
   mode: MonitorMode;
+  monitorBoost: boolean;
   supported: boolean;
   secureContext: boolean;
   sampleRate: number | null;
@@ -93,6 +94,7 @@ export interface Diagnostics {
 
 export interface ParamsSnapshot {
   mode: MonitorMode;
+  monitorBoost: boolean;
   gainDb: number;
   maxGainDb: number;
   minGainDb: number;
@@ -103,6 +105,8 @@ export type NoticeCode =
   | 'FEEDBACK_GUARD'
   | 'MODE_SPEAKER'
   | 'MODE_EC_FAILED'
+  | 'MONITOR_BOOST_ON'
+  | 'MONITOR_BOOST_OFF'
   | 'CAPTURE_RECOVERED'
   | 'CONSTRAINT_DEGRADED';
 
