@@ -95,6 +95,10 @@ export interface Diagnostics {
   latencyRisk: boolean;
   gainDb: number;
   maxGainDb: number;
+  /** 增益实现度：实测输出 dBFS − 实测输入 dBFS − 设定增益；样本不足时为 null */
+  gainAccuracyDb: number | null;
+  /** 5 分钟增益漂移：当前增益 − 用户最后一次设定值（非用户操作变化） */
+  gainDriftDb: number;
   limiterEnabled: boolean;
   highPassHz: number;
 }
@@ -115,6 +119,7 @@ export type NoticeCode =
   | 'MODE_EC_FAILED'
   | 'MONITOR_BOOST_ON'
   | 'MONITOR_BOOST_OFF'
+  | 'OUTPUT_CHANGED'
   | 'CAPTURE_RECOVERED'
   | 'CONSTRAINT_DEGRADED';
 

@@ -73,8 +73,12 @@ export class AudioEngine {
   private token = 0;
   private disposed = false;
   private recovering = false;
-  private autoResumeInFlight = false;
   private lastGainNoticeAt = 0;
+  /** 用户最后一次显式设定的增益，用于计算「非用户操作」引起的漂移 */
+  private gainUserRefDb: number | null = null;
+  /** 增益实现度滑动平均（输出 − 输入 − 设定） */
+  private gainAccuracyEma: number | null = null;
+  private outputSignature = '';
 
   constructor(options: EngineOptions) {
     this.platform = options.platform;
@@ -120,6 +124,8 @@ export class AudioEngine {
       if (token !== this.token) return;
 
       if (!this.gainAdjusted) this.gainDb = GAIN_DEFAULT_DB[this.mode];
+      this.gainUserRefDb = this.gainDb;
+      this.gainAccuracyEma = null;
       this.emitParams();
       const wantEchoCancellation = this.mode === 'speaker' && this.echoCancellationEnabled;
       const result = await this.platform.openCapture({
@@ -174,6 +180,14 @@ export class AudioEngine {
     if (this.disposed) return;
     this.token += 1;
     this.releaseResources();
+    // F-2.1-04：停止后不保留高风险增强档，重启必须重新确认
+    if (this.monitorBoost) {
+      this.monitorBoost = false;
+      this.applyGuardProfile();
+      this.gainDb = clampGain(this.mode, this.gainDb, false);
+      this.gainUserRefDb = this.gainDb;
+      this.emitParams();
+    }
     if (this.state !== 'idle') this.setState('idle');
     try {
       await this.platform.suspendContext();
@@ -204,6 +218,22 @@ export class AudioEngine {
     if (this.state === 'suspended') {
       this.setState('running');
       this.startMeterLoop();
+      // F-5.1-04：从挂起恢复后增强档必须自动关闭，需用户重新确认才能再开
+      if (this.monitorBoost) {
+        const before = this.gainDb;
+        this.monitorBoost = false;
+        this.applyGuardProfile();
+        this.gainDb = clampGain(this.mode, this.gainDb, false);
+        if (this.gainDb !== before) this.chain?.setGainDb(this.gainDb, MODE_RAMP_MS);
+        this.gainUserRefDb = this.gainDb;
+        this.emitParams();
+        this.emitDiagnostics();
+        this.notice(
+          'MONITOR_BOOST_OFF',
+          '外放增强已自动关闭',
+          `从挂起恢复后不会保留高风险档位，主增益上限回到 ${maxGainDb(this.mode, false).toFixed(1)} dB，需要重新确认才能再开增强。`,
+        );
+      }
     }
     return true;
   }
@@ -230,8 +260,12 @@ export class AudioEngine {
         );
       }
     }
-    if (clamped === this.gainDb) return;
+    if (clamped === this.gainDb) {
+      this.gainUserRefDb = clamped;
+      return;
+    }
     this.gainDb = clamped;
+    this.gainUserRefDb = clamped;
     this.chain?.setGainDb(clamped, rampMs);
     this.emitParams();
   }
@@ -249,6 +283,7 @@ export class AudioEngine {
     this.applyGuardProfile();
     const before = this.gainDb;
     this.gainDb = clampGain(this.mode, this.gainDb, this.monitorBoost);
+    this.gainUserRefDb = this.gainDb;
     if (this.gainDb !== before) this.chain?.setGainDb(this.gainDb, MODE_RAMP_MS);
     this.emitParams();
     this.emitDiagnostics();
@@ -286,6 +321,7 @@ export class AudioEngine {
     if (!this.gainAdjusted) this.gainDb = GAIN_DEFAULT_DB[mode];
     const before = this.gainDb;
     this.gainDb = clampGain(mode, this.gainDb, this.monitorBoost);
+    this.gainUserRefDb = this.gainDb;
     this.chain?.setGainDb(this.gainDb, MODE_RAMP_MS);
     this.chain?.setHighPass(HIGH_PASS_HZ[mode], MODE_RAMP_MS);
     this.emitParams();
@@ -349,6 +385,7 @@ export class AudioEngine {
       this.applyGuardProfile();
       if (!this.gainAdjusted) this.gainDb = GAIN_DEFAULT_DB[previousMode];
       this.gainDb = clampGain(previousMode, this.gainDb, this.monitorBoost);
+      this.gainUserRefDb = this.gainDb;
       this.chain?.setGainDb(this.gainDb, MODE_RAMP_MS);
       this.chain?.setHighPass(HIGH_PASS_HZ[previousMode], MODE_RAMP_MS);
       this.emitParams();
@@ -456,6 +493,8 @@ export class AudioEngine {
     this.settings = null;
     this.echoCancellationRequested = false;
     this.guard.reset();
+    this.gainUserRefDb = null;
+    this.gainAccuracyEma = null;
   }
 
   private async failWith(error: unknown): Promise<void> {
@@ -472,6 +511,8 @@ export class AudioEngine {
     this.settings = null;
     this.echoCancellationRequested = false;
     this.guard.reset();
+    this.gainUserRefDb = null;
+    this.gainAccuracyEma = null;
     if (this.state !== 'error') this.setState('error');
     this.emit('error', normalized);
     try {
@@ -489,40 +530,18 @@ export class AudioEngine {
       if (this.state !== 'running') return;
       this.stopLoops();
       this.setState('suspended');
-      void this.tryAutoResume();
       return;
     }
 
     if (state === 'running') {
+      // F-8.1-02：不得自动恢复。suspended → running 只能由用户手势触发 resume()。
       if (this.state !== 'suspended') return;
-      this.setState('running');
-      this.startMeterLoop();
+      this.emitDiagnostics();
       return;
     }
 
     if (state === 'closed' && (this.state === 'running' || this.state === 'suspended')) {
       void this.failWith(createError('DEVICE_LOST', 'AudioContext 已被浏览器关闭'));
-    }
-  }
-
-  /** 系统抢占后先尝试一次自动恢复；失败则保持 suspended，等用户手势点「恢复监听」 */
-  private async tryAutoResume(): Promise<void> {
-    if (this.disposed || this.state !== 'suspended' || this.autoResumeInFlight) return;
-    this.autoResumeInFlight = true;
-    try {
-      await this.platform.ensureContext();
-      if (
-        !this.disposed &&
-        this.state === 'suspended' &&
-        this.platform.contextInfo().state === 'running'
-      ) {
-        this.setState('running');
-        this.startMeterLoop();
-      }
-    } catch {
-      if (!this.disposed) this.emitDiagnostics();
-    } finally {
-      this.autoResumeInFlight = false;
     }
   }
 
@@ -573,8 +592,32 @@ export class AudioEngine {
   private subscribeDeviceChange(): void {
     if (this.deviceChangeStop) return;
     this.deviceChangeStop = this.platform.onDeviceChange(() => {
-      void this.refreshOutputHints();
+      void this.handleDeviceChange();
     });
+  }
+
+  /** 设备热插拔：刷新输出提示；运行中把增益夹到当前上限并提示输出已切换 */
+  private async handleDeviceChange(): Promise<void> {
+    if (this.disposed) return;
+    const before = this.outputSignature;
+    await this.refreshOutputHints();
+    if (this.disposed) return;
+
+    const max = maxGainDb(this.mode, this.monitorBoost);
+    if (this.state === 'running' && this.gainDb > max) {
+      this.gainDb = max;
+      this.gainUserRefDb = max;
+      this.chain?.setGainDb(max, MODE_RAMP_MS);
+      this.emitParams();
+    }
+    if (before !== '' && before !== this.outputSignature) {
+      this.notice(
+        'OUTPUT_CHANGED',
+        '输出已切换',
+        '检测到音频设备变化，主增益已按当前模式上限重新夹紧。请确认声音从预期设备放出，出现啸叫立即降低增益。',
+      );
+    }
+    this.emitDiagnostics();
   }
 
   private async refreshOutputHints(): Promise<void> {
@@ -583,6 +626,9 @@ export class AudioEngine {
     } catch {
       this.outputHints = [];
     }
+    this.outputSignature = this.outputHints
+      .map((hint) => `${hint.deviceId}:${hint.suspectedBluetooth ? 1 : 0}`)
+      .join('|');
     if (!this.disposed) this.emitDiagnostics();
   }
 
@@ -608,6 +654,20 @@ export class AudioEngine {
     const output = chain.readOutput();
     const now = Date.now();
     const guarded = this.guard.update(input.peakDb, output.peakDb, now);
+
+    // 增益实现度：仅在输入可测、且预计不会被限幅压缩时采样，避免把限幅当成「偷吃增益」
+    if (
+      input.rmsDb > -60 &&
+      input.peakDb > -45 &&
+      input.peakDb + this.gainDb < LIMITER_THRESHOLD_DB - 1 &&
+      output.peakDb < LIMITER_THRESHOLD_DB
+    ) {
+      const delta = output.rmsDb - input.rmsDb - this.gainDb;
+      if (Number.isFinite(delta)) {
+        this.gainAccuracyEma =
+          this.gainAccuracyEma === null ? delta : this.gainAccuracyEma * 0.85 + delta * 0.15;
+      }
+    }
 
     // Gate 1：守卫只提示，不再自动扣增益；峰值保护交给限幅器
     if (guarded.triggered) {
@@ -669,6 +729,12 @@ export class AudioEngine {
       latencyRisk,
       gainDb: this.gainDb,
       maxGainDb: maxGainDb(this.mode, this.monitorBoost),
+      gainAccuracyDb:
+        this.gainAccuracyEma === null ? null : Math.round(this.gainAccuracyEma * 10) / 10,
+      gainDriftDb:
+        this.gainUserRefDb === null
+          ? 0
+          : Math.round((this.gainDb - this.gainUserRefDb) * 10) / 10,
       limiterEnabled: true,
       highPassHz: HIGH_PASS_HZ[this.mode],
     };

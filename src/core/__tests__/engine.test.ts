@@ -240,7 +240,7 @@ describe('挂起自愈', () => {
     expect(platform.closedCaptures).toHaveLength(0);
   });
 
-  it('浏览器允许时可自动恢复，无需用户手势', async () => {
+  it('即便浏览器允许恢复，也不会自动恢复，必须用户手势 resume', async () => {
     const { engine, platform, states } = setup();
     await engine.start();
 
@@ -249,7 +249,14 @@ describe('挂起自愈', () => {
     await flush();
 
     expect(states).toContain('suspended');
-    expect(states.at(-1)).toBe('running');
+    expect(states.at(-1)).toBe('suspended');
+    expect(engine.getDiagnostics().state).toBe('suspended');
+
+    // 上下文自行回到 running 也不得触发状态自动前进（F-8.1-02）
+    platform.setContextState('running');
+    expect(engine.getDiagnostics().state).toBe('suspended');
+
+    await expect(engine.resume()).resolves.toBe(true);
     expect(engine.getDiagnostics().state).toBe('running');
   });
 
@@ -357,6 +364,75 @@ describe('外放增强', () => {
     expect(engine.getDiagnostics().maxGainDb).toBe(6);
     expect(engine.getDiagnostics().gainDb).toBe(0);
     expect(notices.map((notice) => notice.code)).toContain('MONITOR_BOOST_OFF');
+  });
+
+  it('停止监听会关闭增强档并夹回标准上限', async () => {
+    const { engine } = setup();
+    await engine.start();
+    await engine.setMonitorMode('speaker');
+    engine.setMonitorBoost(true);
+    engine.setGain(24);
+
+    await engine.stop();
+
+    const diag = engine.getDiagnostics();
+    expect(diag.state).toBe('idle');
+    expect(diag.monitorBoost).toBe(false);
+    expect(diag.maxGainDb).toBe(18);
+    expect(diag.gainDb).toBe(18);
+  });
+
+  it('从挂起恢复后增强自动关闭，需重新确认', async () => {    const { engine, platform, notices } = setup();
+    await engine.start();
+    await engine.setMonitorMode('speaker');
+    engine.setMonitorBoost(true);
+    engine.setGain(21);
+
+    platform.allowResume = false;
+    platform.setContextState('suspended');
+    platform.allowResume = true;
+    await expect(engine.resume()).resolves.toBe(true);
+
+    const diag = engine.getDiagnostics();
+    expect(diag.state).toBe('running');
+    expect(diag.monitorBoost).toBe(false);
+    expect(diag.maxGainDb).toBe(18);
+    expect(diag.gainDb).toBe(18);
+    expect(notices.map((notice) => notice.code)).toContain('MONITOR_BOOST_OFF');
+  });
+});
+
+describe('增益健康度', () => {
+  it('诊断暴露增益实现度与 5 分钟漂移', async () => {
+    vi.useFakeTimers();
+    const { engine, platform } = setup();
+    platform.analyseResult = { rmsDb: -30, peakDb: -20 };
+
+    await engine.start();
+    await engine.setMonitorMode('speaker');
+    for (let index = 0; index < 10; index += 1) {
+      vi.advanceTimersByTime(33);
+      platform.tick();
+    }
+
+    const diag = engine.getDiagnostics();
+    expect(diag.gainAccuracyDb).not.toBeNull();
+    expect(diag.gainDriftDb).toBe(0);
+  });
+
+  it('设备变化时刷新输出提示并发出 OUTPUT_CHANGED', async () => {
+    const { engine, platform, notices } = setup();
+    platform.outputs = [{ deviceId: 'a', label: 'Speaker', suspectedBluetooth: false }];
+    await engine.start();
+    await flush();
+
+    platform.outputs = [{ deviceId: 'b', label: 'BT Speaker', suspectedBluetooth: true }];
+    platform.emitDeviceChange();
+    await flush();
+    await flush();
+
+    expect(notices.map((notice) => notice.code)).toContain('OUTPUT_CHANGED');
+    expect(engine.getDiagnostics().bluetoothSuspected).toBe(true);
   });
 });
 

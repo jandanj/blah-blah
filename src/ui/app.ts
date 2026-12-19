@@ -1,10 +1,15 @@
 import type { AudioEngine } from '../core/engine';
 import { levelToRatio } from '../core/params';
-import { formatLatencyRange } from './latency';
+import {
+  formatLatencyBadgeValue,
+  formatLatencyEstimate,
+  latencyTier,
+} from './latency';
 import type {
   Diagnostics,
   EngineError,
   EngineState,
+  ErrorCode,
   MeterFrame,
   MonitorMode,
   ParamsSnapshot,
@@ -15,20 +20,105 @@ const STATE_LABEL: Record<EngineState, string> = {
   requesting: '正在请求麦克风',
   ready: '正在建立链路',
   running: '监听中',
-  suspended: '已挂起',
-  error: '出错',
+  suspended: '已暂停',
+  error: '启动失败',
   disposed: '已释放',
 };
 
-const HINT: Record<EngineState, string> = {
-  idle: '首次使用会弹出麦克风授权；建议佩戴耳机，避免形成声学反馈。',
-  requesting: '等待浏览器授权，请在弹窗中选择「允许」。',
-  ready: '正在建立音频链路…',
-  running: '正在监听。建议从低音量开始，出现啸叫立即降低主增益。',
-  suspended: '浏览器或系统暂停了音频上下文，点击「恢复监听」继续（需要一次用户手势）。',
-  error: '启动失败，按上方提示处理后重试。',
-  disposed: '音频核心已释放。',
+interface ErrorCopy {
+  title: string;
+  desc: string;
+  paths: Array<[string, string]>;
+  hint: string;
+  retry: boolean;
+}
+
+const ERROR_COPY: Record<ErrorCode, ErrorCopy> = {
+  PERMISSION_DENIED: {
+    title: '麦克风权限被拒绝',
+    desc: '浏览器没有把麦克风交给页面。点「重试」会再次弹出系统授权框。',
+    paths: [
+      ['iPhone / iPad', '设置 › Safari › 麦克风'],
+      ['Android', 'Chrome › 网站设置 › 麦克风'],
+    ],
+    hint: '如果系统里已关闭本站麦克风，重试不会绕过权限，需要先在系统设置里恢复。',
+    retry: true,
+  },
+  NO_DEVICE: {
+    title: '未检测到麦克风',
+    desc: '系统里没有可用的输入设备。插入耳麦或检查系统声音输入设置后再试。',
+    paths: [
+      ['系统设置', '声音输入 › 选择可用麦克风'],
+      ['外接设备', '重新插拔后点「重试」'],
+    ],
+    hint: '若设备已断开，重新连接后点「重试」；连续失败 2 次建议刷新页面。',
+    retry: true,
+  },
+  DEVICE_BUSY: {
+    title: '麦克风被占用',
+    desc: '另一个应用正在使用麦克风。关闭会议、录音或直播软件后再重试。',
+    paths: [
+      ['常见占用', '会议 / 录音 / 直播 / 通话应用'],
+      ['排查', '关闭后台应用后点「重试」'],
+    ],
+    hint: '可重试；连续失败 2 次建议刷新页面。',
+    retry: true,
+  },
+  CONSTRAINT_UNSATISFIED: {
+    title: '设备不支持请求的音频参数',
+    desc: '浏览器拒绝了 48 kHz / 单声道等严格约束。',
+    paths: [['降级策略', '重试会以设备支持的参数重新申请']],
+    hint: '降级后实际采样率、声道数以诊断回读值为准。',
+    retry: true,
+  },
+  ABORTED: {
+    title: '启动被中断',
+    desc: '授权流程被系统或页面切换打断。',
+    paths: [],
+    hint: '请重新点击「重试」；避免在授权弹窗出现时切换应用。',
+    retry: true,
+  },
+  INSECURE_CONTEXT: {
+    title: '需要通过 HTTPS 打开',
+    desc: '当前地址不是安全上下文，浏览器不会开放麦克风。',
+    paths: [
+      ['正确做法', '用 https:// 或 localhost 访问本页'],
+      ['本地调试', 'http://localhost 视为安全上下文'],
+    ],
+    hint: '这是部署问题，重试无效。',
+    retry: false,
+  },
+  UNSUPPORTED_BROWSER: {
+    title: '当前浏览器不支持所需能力',
+    desc: '页面需要 getUserMedia 与 Web Audio。',
+    paths: [['建议', '近两年的 Safari / Chrome / Edge']],
+    hint: '请更换系统浏览器后重新打开。',
+    retry: false,
+  },
+  DEVICE_LOST: {
+    title: '麦克风连接中断',
+    desc: '采集设备已断开，自动重连没有成功。',
+    paths: [['检查', '重新插拔麦克风或耳麦'], ['恢复', '检查后点「重试」重新开始监听']],
+    hint: '本次失败已释放麦克风，不会残留占用。',
+    retry: true,
+  },
+  UNKNOWN: {
+    title: '启动失败',
+    desc: '没有拿到可用的麦克风输入。',
+    paths: [],
+    hint: '请重试；若持续失败，检查系统麦克风权限与设备占用情况。',
+    retry: true,
+  },
 };
+
+interface RiskItem {
+  tone: 'danger' | 'warn' | 'info';
+  icon: string;
+  title: string;
+  body: string;
+  action?: string;
+  act?: string;
+}
 
 function $<T extends HTMLElement = HTMLElement>(id: string): T {
   const node = document.getElementById(id);
@@ -36,14 +126,24 @@ function $<T extends HTMLElement = HTMLElement>(id: string): T {
   return node as T;
 }
 
-function formatDb(db: number): string {
+function formatLevel(db: number): string {
   if (!Number.isFinite(db) || db <= -99.9) return '−∞';
+  return `${db < 0 ? '−' : '+'}${Math.abs(db).toFixed(1)}`;
+}
+
+function formatGain(db: number): string {
+  if (!Number.isFinite(db)) return '—';
   if (Math.abs(db) < 0.05) return '0.0';
   return `${db < 0 ? '−' : '+'}${Math.abs(db).toFixed(1)}`;
 }
 
+function formatSignedDb(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return '—';
+  return `${formatGain(value)} dB`;
+}
+
 function formatMs(ms: number | null): string {
-  return ms === null ? '—' : `${ms.toFixed(1)} ms`;
+  return ms === null || !Number.isFinite(ms) ? '—' : `${ms.toFixed(1)} ms`;
 }
 
 function formatBool(value: boolean | null | undefined): string {
@@ -55,292 +155,623 @@ function contextLabel(state: string): string {
   const map: Record<string, string> = {
     running: 'running（运行中）',
     suspended: 'suspended（已挂起）',
-    closed: 'closed（已关闭）',
     interrupted: 'interrupted（被系统中断）',
+    closed: 'closed（已关闭）',
   };
   return map[state] ?? state;
 }
 
+function clockText(startedAt: number | null): string {
+  if (startedAt === null) return '';
+  const seconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+  const minutes = Math.floor(seconds / 60);
+  return `${minutes < 10 ? '0' : ''}${minutes}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
 export function mountApp(engine: AudioEngine): void {
-  const status = $('status');
+  const app = $('app');
   const statusText = $('statusText');
-  const latencyBadge = $('latencyBadge');
-  const latencyValue = $('latencyValue');
-  const startBtn = $<HTMLButtonElement>('startBtn');
-  const startLabel = $('startLabel');
-  const startHint = $('startHint');
+  const statusMeta = $('statusMeta');
+  const content = $('content');
 
-  const modeBadge = $('modeBadge');
-  const gainSlider = $<HTMLInputElement>('gainSlider');
-  const gainValue = $('gainValue');
-  const gainLimit = $('gainLimit');
-  const gainRisk = $('gainRisk');
-  const modeNote = $('modeNote');
-  const modeInputs = Array.from(
-    document.querySelectorAll<HTMLInputElement>('input[name="monitorMode"]'),
+  const latencyBtn = $<HTMLButtonElement>('latencyBtn');
+  const latVal = $('latVal');
+  const latTier = $('latTier');
+
+  const viewSetup = $('viewSetup');
+  const viewLive = $('viewLive');
+  const viewError = $('viewError');
+
+  const bannerSlot = $('bannerSlot');
+
+  const setupPostureTag = $('setupPostureTag');
+  const setupPostureNote = $('setupPostureNote');
+  const postureTag = $('postureTag');
+  const postureNote = $('postureNote');
+
+  const deltaChip = $('deltaChip');
+  const inFill = $('inFill');
+  const inVal = $('inVal');
+  const outFill = $('outFill');
+  const outVal = $('outVal');
+  const proofText = $('proofText');
+  const pushGainBtn = $<HTMLButtonElement>('pushGain');
+
+  const boostRow = $('boostRow');
+  const boostSwitch = $<HTMLInputElement>('boostSwitch');
+  const ecRow = $('ecRow');
+  const ecSwitch = $<HTMLInputElement>('ecSwitch');
+  const capStaticVal = $('capStaticVal');
+  const capStatic = $('capStatic');
+
+  const briefLatency = $('briefLatency');
+  const briefConstraints = $('briefConstraints');
+  const briefRate = $('briefRate');
+  const diagMoreBtn = $<HTMLButtonElement>('diagMore');
+
+  const errCode = $('errCode');
+  const errTitle = $('errTitle');
+  const errDesc = $('errDesc');
+  const errPaths = $('errPaths');
+  const errHint = $('errHint');
+
+  const pauseVeil = $('pauseVeil');
+  const veilResume = $<HTMLButtonElement>('veilResume');
+  const veilStop = $<HTMLButtonElement>('veilStop');
+  const waitVeil = $('waitVeil');
+  const waitTitle = $('waitTitle');
+  const waitDesc = $('waitDesc');
+
+  const bottom = $('bottom');
+  const gainBlock = $('gainBlock');
+  const gainReadout = $('gainReadout');
+  const sliderWrap = $('sliderWrap');
+  const gainSlider = $<HTMLInputElement>('gain');
+  const scaleEl = document.querySelector<HTMLElement>('.slider-scale');
+  const scaleMax = $('scaleMax');
+  const riskLine = $('riskLine');
+  const btnPrimary = $<HTMLButtonElement>('btnPrimary');
+  const btnSecondary = $<HTMLButtonElement>('btnSecondary');
+  const hintLine = $('hintLine');
+
+  const postureInputs = Array.from(
+    document.querySelectorAll<HTMLInputElement>('input[name="posture"], input[name="posture2"]'),
   );
-  const boostBlock = $('boostBlock');
-  const boostToggle = $<HTMLInputElement>('boostToggle');
-  const boostWarn = $('boostWarn');
-  const ecBlock = $('ecBlock');
-  const ecToggle = $<HTMLInputElement>('ecToggle');
-  const boostDialog = $<HTMLDialogElement>('boostDialog');
-  const boostConfirmBtn = $<HTMLButtonElement>('boostConfirmBtn');
-  const boostCancelBtn = $<HTMLButtonElement>('boostCancelBtn');
 
-  const errorPanel = $('errorPanel');
-  const errorCode = $('errorCode');
-  const errorTitle = $('errorTitle');
-  const errorDetail = $('errorDetail');
-  const errorAction = $('errorAction');
-  const retryBtn = $<HTMLButtonElement>('retryBtn');
-
-  const inputMeter = $('inputMeter');
-  const inputFill = $('inputFill');
-  const inputPeak = $('inputPeak');
-  const inputDb = $('inputDb');
-  const inputPeakText = $('inputPeakText');
-  const outputMeter = $('outputMeter');
-  const outputFill = $('outputFill');
-  const outputDbEl = $('outputDb');
-  const clipTag = $('clipTag');
-
-  const bannerEnv = $('bannerEnv');
-  const bannerEnvText = $('bannerEnvText');
-  const bannerFeedback = $('bannerFeedback');
-  const bannerLatency = $('bannerLatency');
-  const bannerLatencyText = $('bannerLatencyText');
-  const bannerSpeaker = $('bannerSpeaker');
-  const bannerSpeakerText = $('bannerSpeakerText');
-
-  const diagNote = $('diagNote');
-  const diagSampleRate = $('diagSampleRate');
-  const diagCaptureRate = $('diagCaptureRate');
-  const diagBaseLatency = $('diagBaseLatency');
-  const diagOutputLatency = $('diagOutputLatency');
-  const diagRenderLatency = $('diagRenderLatency');
-  const diagCaptureLatency = $('diagCaptureLatency');
-  const diagEstLatency = $('diagEstLatency');
-  const diagContextState = $('diagContextState');
-  const diagEC = $('diagEC');
-  const diagNS = $('diagNS');
-  const diagAGC = $('diagAGC');
-  const diagChannels = $('diagChannels');
-  const diagDevice = $('diagDevice');
-  const diagHighPass = $('diagHighPass');
+  const boostSheet = $('boostSheet');
+  const boostCancel = $<HTMLButtonElement>('boostCancel');
+  const boostConfirm = $<HTMLButtonElement>('boostConfirm');
+  const diagSheet = $('diagSheet');
+  const dEst = $('dEst');
+  const dRender = $('dRender');
+  const dCapture = $('dCapture');
+  const dBase = $('dBase');
+  const dOutput = $('dOutput');
+  const dEc = $('dEc');
+  const dNs = $('dNs');
+  const dAgc = $('dAgc');
+  const dAgcRow = $('dAgcRow');
+  const agcForceTag = $('agcForceTag');
+  const dCh = $('dCh');
+  const dCapRate = $('dCapRate');
+  const dDevice = $('dDevice');
+  const dHp = $('dHp');
+  const dCtx = $('dCtx');
+  const dAccuracy = $('dAccuracy');
+  const dDrift = $('dDrift');
   const toasts = $('toasts');
 
-  let currentState: EngineState = 'idle';
-  let environmentReady = false;
-  let heldPeakDb = -100;
-  let heldPeakAt = 0;
+  let engineState: EngineState = 'idle';
+  let params: ParamsSnapshot = {
+    mode: 'headphone',
+    monitorBoost: false,
+    echoCancellation: false,
+    gainDb: -6,
+    maxGainDb: 6,
+    minGainDb: -40,
+  };
+  let diag: Diagnostics = engine.getDiagnostics();
+  let latestError: EngineError | null = null;
+  let recoveryError: EngineError | null = null;
+  let busyLabel: string | null = null;
+  let sessionStartedAt: number | null = null;
+  let resumeFailures = 0;
+  let feedbackRisk = false;
+  let expandedBanners = false;
+  let bluetoothDismissed = false;
+  let noticeSeq = 0;
 
-  function syncStartButton(): void {
-    startBtn.disabled = !environmentReady || currentState === 'requesting';
-    startBtn.dataset.running = currentState === 'running' ? 'true' : 'false';
-    startLabel.textContent =
-      currentState === 'running'
-        ? '停止监听'
-        : currentState === 'suspended'
-          ? '恢复监听'
-          : currentState === 'requesting'
-            ? '正在启动…'
-            : '开始监听';
+  const envBlocked = (): boolean => !diag.secureContext || !diag.supported;
+
+  function errorView(): { copy: ErrorCopy; code: ErrorCode } | null {
+    if (recoveryError) {
+      return {
+        code: recoveryError.code,
+        copy: {
+          title: recoveryError.title,
+          desc: recoveryError.detail,
+          paths: [],
+          hint: recoveryError.action,
+          retry: false,
+        },
+      };
+    }
+    if (engineState !== 'error' || !latestError) return null;
+    const copy = ERROR_COPY[latestError.code] ?? {
+      title: latestError.title,
+      desc: latestError.detail || '没有拿到可用的麦克风输入。',
+      paths: [],
+      hint: latestError.action,
+      retry: latestError.retryable,
+    };
+    return { code: latestError.code, copy };
   }
 
-  function renderState(state: EngineState): void {
-    currentState = state;
-    status.dataset.state = state;
-    document.body.dataset.engineState = state;
-    statusText.textContent = STATE_LABEL[state];
-    startHint.textContent = HINT[state];
-    syncStartButton();
-    if (state !== 'running') {
-      bannerFeedback.hidden = true;
-      if (state === 'idle' || state === 'error' || state === 'suspended') {
-        heldPeakDb = -100;
-        renderMeters(null);
+  function viewName(): 'setup' | 'live' | 'error' {
+    if (recoveryError) return 'error';
+    if (busyLabel) return 'live';
+    if (engineState === 'error') return 'error';
+    if (engineState === 'running' || engineState === 'suspended') return 'live';
+    return 'setup';
+  }
+
+  function appState(): string {
+    if (busyLabel) return 'switching';
+    if (engineState === 'requesting' || engineState === 'ready') return 'requesting';
+    return engineState;
+  }
+
+  function renderStatus(): void {
+    const view = viewName();
+    const state = appState();
+    app.dataset.state = state;
+    app.dataset.posture = params.mode;
+
+    statusText.textContent = busyLabel ? busyLabel.replace('…', '') : STATE_LABEL[engineState] ?? '';
+
+    const parts: string[] = [params.mode === 'speaker' ? '外放' : '耳机优先'];
+    if ((engineState === 'running' || busyLabel !== null) && sessionStartedAt !== null) {
+      parts.push(clockText(sessionStartedAt));
+    }
+    if (engineState === 'suspended') parts.push('需手动恢复');
+    statusMeta.textContent = parts.join(' · ');
+
+    viewSetup.hidden = view !== 'setup';
+    viewLive.hidden = view !== 'live';
+    viewError.hidden = view !== 'error';
+    pauseVeil.hidden = !(engineState === 'suspended' && !busyLabel && !recoveryError);
+    waitVeil.hidden = busyLabel === null;
+  }
+
+  function renderLatencyBadge(): void {
+    const live = engineState === 'running' || engineState === 'suspended' || busyLabel !== null;
+    const ms = live ? diag.estimatedLatencyMs : null;
+    const tier = latencyTier(ms);
+    latencyBtn.dataset.tier = tier.key;
+    latVal.textContent = formatLatencyBadgeValue(ms);
+    latTier.textContent =
+      ms === null ? (engineState === 'error' ? '未启动' : '未开始') : tier.label;
+    latencyBtn.title = ms === null
+      ? '端到端延迟估算：开始监听后可用（估算，未含声学传播，非实测）'
+      : `端到端延迟估算 ${formatLatencyEstimate(ms)}；渲染 ${formatMs(diag.renderLatencyMs)} + 采集 ${diag.captureLatencyMinMs}–${diag.captureLatencyMaxMs} ms，未含声学传播，非实测`;
+    latencyBtn.setAttribute(
+      'aria-label',
+      ms === null
+        ? '端到端延迟估算：尚未开始监听；点击查看诊断'
+        : `端到端延迟估算 ${formatLatencyEstimate(ms)}；点击查看诊断`,
+    );
+  }
+
+  function renderBottom(): void {
+    const view = viewName();
+    const blocked = envBlocked();
+    const error = errorView();
+
+    btnSecondary.hidden = true;
+    btnPrimary.disabled = false;
+    btnPrimary.dataset.kind = 'start';
+    hintLine.hidden = false;
+
+    if (blocked) {
+      btnPrimary.disabled = true;
+      btnPrimary.textContent = diag.secureContext ? '浏览器不支持' : '需要 HTTPS 打开';
+      hintLine.textContent = diag.secureContext
+        ? '当前浏览器缺少 getUserMedia 或 Web Audio，请更换系统浏览器。'
+        : '当前地址不是安全上下文。请用 https 或 localhost 打开，浏览器才会开放麦克风。';
+    } else if (busyLabel) {
+      btnPrimary.disabled = true;
+      btnPrimary.dataset.kind = 'stop';
+      btnPrimary.innerHTML = '<span class="spinner" aria-hidden="true"></span>正在切换…';
+      hintLine.hidden = true;
+    } else if (engineState === 'error' && error) {
+      btnPrimary.dataset.kind = 'start';
+      btnPrimary.textContent = error.copy.retry ? '重试' : '刷新页面';
+      if (error.copy.retry) {
+        btnSecondary.hidden = false;
+        btnSecondary.textContent = '刷新页面';
+        hintLine.textContent = '重试不会绕过系统权限';
+      } else {
+        hintLine.textContent = '刷新页面后重新开始监听';
       }
+    } else if (engineState === 'requesting' || engineState === 'ready') {
+      btnPrimary.disabled = true;
+      btnPrimary.dataset.kind = 'start';
+      btnPrimary.innerHTML =
+        '<span class="spinner" aria-hidden="true"></span>正在请求麦克风…';
+      hintLine.textContent = '请在系统弹窗中选择「允许」；没有弹窗就点地址栏的麦克风图标';
+    } else if (engineState === 'running') {
+      btnPrimary.dataset.kind = 'stop';
+      btnPrimary.textContent = '停止监听';
+      hintLine.textContent = '拉到 0 dB 以上会出现常驻啸叫提示';
+    } else if (engineState === 'suspended') {
+      btnPrimary.dataset.kind = 'resume';
+      btnPrimary.textContent = '恢复监听';
+      btnSecondary.hidden = false;
+      btnSecondary.textContent = '停止';
+      hintLine.textContent = '必须点一次「恢复」，页面不会自己偷偷恢复';
+    } else {
+      btnPrimary.dataset.kind = 'start';
+      btnPrimary.textContent = '开始监听';
+      hintLine.textContent = '首次会弹出麦克风授权；建议先戴上耳机';
+    }
+
+    if (view !== 'live') btnPrimary.dataset.kind = btnPrimary.dataset.kind ?? 'start';
+
+    gainBlock.hidden = view !== 'live' || engineState === 'suspended';
+    bottom.hidden = false;
+
+    const editable = engineState === 'running' && !busyLabel;
+    gainSlider.disabled = !editable;
+    boostSwitch.disabled = !editable;
+    ecSwitch.disabled = !editable;
+    for (const input of postureInputs) {
+      input.disabled = busyLabel !== null || engineState === 'requesting' || engineState === 'ready';
     }
   }
 
-  function renderParams(params: ParamsSnapshot): void {
+  function renderGain(): void {
     const max = params.maxGainDb;
-    gainSlider.min = String(params.minGainDb);
+    const min = params.minGainDb;
+    gainSlider.min = String(min);
     gainSlider.max = String(max);
     gainSlider.value = String(params.gainDb);
-    gainValue.textContent = `${formatDb(params.gainDb)} dB`;
-    gainLimit.textContent = `安全上限 ${formatDb(max)} dB`;
-    gainRisk.hidden = params.gainDb <= 0;
-    gainValue.classList.toggle('is-risk', params.gainDb > 0);
-    modeBadge.textContent = params.mode === 'speaker' ? '外放模式' : '耳机优先';
-    modeNote.textContent =
-      params.mode === 'speaker'
-        ? params.monitorBoost
-          ? '外放增强已开启：上限 +24 dB，请降低系统音量并拉开距离；出现啸叫立即关闭。'
-          : '外放默认关闭 EC（音色更接近原声），上限 +18 dB；回声明显时可在下方手动开启 EC。'
-        : '耳机模式切断了声学闭环，是首版最安全的用法。';
-    boostBlock.hidden = params.mode !== 'speaker';
-    boostToggle.checked = params.monitorBoost;
-    boostWarn.hidden = !params.monitorBoost;
-    ecBlock.hidden = params.mode !== 'speaker';
-    ecToggle.checked = params.echoCancellation;
-    const percent = ((params.gainDb - params.minGainDb) / (max - params.minGainDb)) * 100;
-    gainSlider.style.setProperty('--fill', `${Math.min(100, Math.max(0, percent))}%`);
-    for (const input of modeInputs) {
-      input.checked = input.value === params.mode;
+    gainSlider.setAttribute(
+      'aria-valuetext',
+      `${formatGain(params.gainDb)} dB，安全上限 +${max} dB`,
+    );
+
+    const span = max - min || 1;
+    const fill = ((params.gainDb - min) / span) * 100;
+    const zero = ((0 - min) / span) * 100;
+    sliderWrap.style.setProperty('--fill', `${Math.min(100, Math.max(0, fill))}%`);
+    sliderWrap.style.setProperty('--zero', `${Math.min(100, zero)}%`);
+    scaleEl?.style.setProperty('--zero', `${Math.min(100, zero)}%`);
+    scaleMax.textContent = `上限 +${max}`;
+
+    gainReadout.textContent = `${formatGain(params.gainDb)} dB`;
+    gainReadout.dataset.risk = params.gainDb > 0 ? '1' : '0';
+
+    const atCap = Math.abs(params.gainDb - max) < 0.01;
+    let tone = '';
+    let text = '';
+    let action = '';
+    let act = '';
+    if (atCap && params.mode === 'speaker' && !params.monitorBoost) {
+      text = `已达安全上限 +${max} dB`;
+      action = '开增强';
+      act = 'boost';
+    } else if (atCap) {
+      text = `已达安全上限 +${max} dB`;
+      if (params.mode !== 'speaker') {
+        action = '换外放';
+        act = 'speaker';
+      }
+    } else if (params.gainDb > 0) {
+      tone = 'danger';
+      text = '已超过 0 dB · 高啸叫风险';
+      action = '回到 0 dB';
+      act = 'zero';
+    }
+
+    riskLine.hidden = text === '';
+    riskLine.dataset.tone = tone;
+    riskLine.innerHTML = '';
+    if (text !== '') {
+      const dot = document.createElement('span');
+      dot.className = 'rl-dot';
+      dot.setAttribute('aria-hidden', 'true');
+      const label = document.createElement('span');
+      label.textContent = text;
+      riskLine.append(dot, label);
+      if (action) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.dataset.act = act;
+        button.textContent = action;
+        riskLine.append(button);
+      }
     }
   }
 
-  function renderDiagnostics(diag: Diagnostics): void {
-    const capture = diag.capture;
-    diagSampleRate.textContent = diag.sampleRate ? `${diag.sampleRate} Hz` : '—';
-    diagCaptureRate.textContent = capture?.sampleRate ? `${capture.sampleRate} Hz` : '—';
-    diagBaseLatency.textContent = formatMs(diag.baseLatencyMs);
-    diagOutputLatency.textContent =
-      diag.outputLatencyMs === null
-        ? diag.contextState === 'closed'
+  function renderParams(next: ParamsSnapshot): void {
+    params = next;
+    for (const input of postureInputs) input.checked = input.value === next.mode;
+    boostSwitch.checked = next.monitorBoost;
+    ecSwitch.checked = next.echoCancellation;
+    boostRow.hidden = next.mode !== 'speaker';
+    ecRow.hidden = next.mode !== 'speaker';
+    capStatic.hidden = next.mode === 'speaker';
+    capStaticVal.textContent = `+${next.maxGainDb.toFixed(1)} dB（耳机固定）`;
+
+    setupPostureTag.textContent = next.mode === 'speaker' ? '外放 · 高风险' : '耳机最稳';
+    setupPostureTag.dataset.tone = next.mode === 'speaker' ? 'danger' : 'safe';
+    setupPostureNote.innerHTML =
+      next.mode === 'speaker'
+        ? '外放时手机与麦克风要<strong>保持 1.5 m 以上</strong>，并对准听众而不是自己。声音越大越容易啸叫。'
+        : '戴上<strong>有线耳机</strong>后开始，啸叫回路被物理切断。无法检测你是否真的戴着耳机，只能靠你确认。';
+    postureTag.textContent = next.mode === 'speaker' ? '外放' : '耳机优先';
+    postureNote.dataset.tone = next.mode === 'speaker' ? 'warn' : '';
+    postureNote.innerHTML =
+      next.mode === 'speaker'
+        ? '<span><b>外放模式</b>：手机与麦克风保持 1.5 m 以上，并对准听众而不是自己。声音越大越容易啸叫。</span>'
+        : '<span>已选择耳机：声学闭环被物理切断，是首版最稳的用法。</span>';
+
+    renderGain();
+    renderBottom();
+    renderStatus();
+  }
+
+  function renderDiagnostics(next: Diagnostics): void {
+    diag = next;
+    const capture = next.capture;
+
+    renderLatencyBadge();
+
+    briefLatency.textContent = formatLatencyEstimate(next.estimatedLatencyMs);
+    briefConstraints.textContent = `${formatBool(capture?.echoCancellation)} / ${formatBool(capture?.noiseSuppression)} / ${formatBool(capture?.autoGainControl)}`;
+    briefRate.textContent = next.sampleRate
+      ? `${Math.round(next.sampleRate / 1000)} kHz · −1 dBFS 12:1`
+      : '—';
+
+    dEst.textContent = formatLatencyEstimate(next.estimatedLatencyMs);
+    dRender.textContent = formatMs(next.renderLatencyMs);
+    dCapture.textContent = `${next.captureLatencyMinMs}–${next.captureLatencyMaxMs} ms（常量）`;
+    dBase.textContent = formatMs(next.baseLatencyMs);
+    dOutput.textContent =
+      next.outputLatencyMs === null
+        ? next.contextState === 'closed'
           ? '—'
           : '浏览器未提供'
-        : formatMs(diag.outputLatencyMs);
-    const latencyText = formatLatencyRange(
-      diag.renderLatencyMs,
-      diag.captureLatencyMinMs,
-      diag.captureLatencyMaxMs,
-    );
-    const hasLatency = diag.renderLatencyMs !== null;
-    latencyBadge.dataset.ready = hasLatency ? 'true' : 'false';
-    latencyValue.textContent = hasLatency ? `≈ ${latencyText}` : latencyText;
-    latencyBadge.title = hasLatency
-      ? `端到端延迟估算 ≈ ${latencyText}（渲染 ${formatMs(diag.renderLatencyMs)} + 采集 ${diag.captureLatencyMinMs}–${diag.captureLatencyMaxMs} ms），未含声学传播`
-      : '尚未建立音频上下文；开始监听后显示端到端延迟估算，未含声学传播';
+        : formatMs(next.outputLatencyMs);
 
-    diagEstLatency.textContent = hasLatency ? `${latencyText}（未含实测）` : '—';
-    diagRenderLatency.textContent = formatMs(diag.renderLatencyMs);
-    diagCaptureLatency.textContent = `${diag.captureLatencyMinMs}–${diag.captureLatencyMaxMs} ms（常量）`;
-    diagContextState.textContent = contextLabel(diag.contextState);
-    diagEC.textContent = formatBool(capture?.echoCancellation);
-    diagNS.textContent = formatBool(capture?.noiseSuppression);
-    diagAGC.textContent = formatBool(capture?.autoGainControl);
-    diagChannels.textContent = capture?.channelCount ? `${capture.channelCount} 声道` : '—';
-    diagDevice.textContent = capture?.deviceLabel ?? '—';
-    diagHighPass.textContent = `${diag.highPassHz} Hz`;
+    const ecActual = capture?.echoCancellation ?? null;
+    dEc.textContent =
+      next.echoCancellation && ecActual === false
+        ? '关（已请求，设备未接受）'
+        : formatBool(ecActual);
+    dNs.textContent = formatBool(capture?.noiseSuppression);
+    const agcForced = capture?.autoGainControl === true;
+    dAgc.textContent = agcForced ? '开（浏览器强制）' : formatBool(capture?.autoGainControl);
+    dAgcRow.dataset.alert = agcForced ? '1' : '0';
+    agcForceTag.hidden = !agcForced;
 
-    const notes: string[] = [];
-    if (capture?.degraded) {
-      notes.push('设备拒绝了 48 kHz / 单声道等严格约束，已降级采集；实际参数以上表回读值为准。');
-    }
-    if (capture?.sampleRate && diag.sampleRate && capture.sampleRate !== diag.sampleRate) {
-      notes.push(
-        `采集采样率 ${capture.sampleRate} Hz 与音频上下文 ${diag.sampleRate} Hz 不一致，浏览器会隐式重采样，可能增加少量延迟。`,
-      );
-    }
-    if (diag.estimatedLatencyMs !== null && diag.estimatedLatencyMs > 80) {
-      notes.push('估算延迟偏高，优先改用有线耳机/扬声器；蓝牙设备无法通过软件降低延迟。');
-    }
-    if (capture === null) {
-      notes.push('尚未开始监听，采集约束与采集采样率暂不可用。');
-    }
-    diagNote.textContent =
-      notes.length > 0
-        ? notes.join(' ')
-        : '约束是「请求」不是「保证」，以上为 track.getSettings() 回读的实际值；outputLatency 部分浏览器不提供。';
-    diagNote.classList.toggle(
-      'is-warn',
-      Boolean(capture?.degraded) ||
-        (capture?.sampleRate != null &&
-          diag.sampleRate != null &&
-          capture.sampleRate !== diag.sampleRate) ||
-        (diag.estimatedLatencyMs !== null && diag.estimatedLatencyMs > 80),
-    );
+    dCh.textContent = capture
+      ? `${capture.channelCount ?? '—'} 声道 · ${capture.sampleRate ?? '—'} Hz`
+      : '—';
+    dCapRate.textContent = capture?.sampleRate ? `${capture.sampleRate} Hz` : '—';
+    dDevice.textContent = capture?.deviceLabel ?? '—';
+    dHp.textContent = `${next.highPassHz} Hz · −1 dBFS 12:1`;
+    dCtx.textContent = contextLabel(next.contextState);
 
-    const blocked = !diag.secureContext || !diag.supported;
-    bannerEnv.hidden = !blocked;
-    if (blocked) {
-      bannerEnvText.textContent = !diag.secureContext
-        ? '当前页面不是安全上下文。请通过 https 或 localhost 访问，浏览器才会开放麦克风。'
-        : '当前浏览器不支持 Web Audio 或 getUserMedia，请更换近两年的 Chrome / Edge / Firefox / Safari。';
+    dAccuracy.textContent = formatSignedDb(next.gainAccuracyDb);
+    dDrift.textContent = formatSignedDb(next.gainDriftDb);
+    setRowAlert(dAccuracy, next.gainAccuracyDb !== null && Math.abs(next.gainAccuracyDb) > 1.5);
+    setRowAlert(dDrift, Math.abs(next.gainDriftDb) > 2);
+
+    renderBottom();
+    renderStatus();
+    renderBanners();
+  }
+
+  function setRowAlert(node: HTMLElement, alert: boolean): void {
+    const row = node.closest('.diag-row');
+    if (row instanceof HTMLElement) row.dataset.alert = alert ? '1' : '0';
+  }
+
+  function buildRisks(): RiskItem[] {
+    if (engineState === 'error' || recoveryError) return [];
+    const risks: RiskItem[] = [];
+    const live = viewName() === 'live';
+
+    if (!diag.secureContext || !diag.supported) {
+      risks.push({
+        tone: 'danger',
+        icon: '!',
+        title: '环境不可用',
+        body: diag.secureContext
+          ? '当前浏览器缺少 getUserMedia 或 Web Audio，请更换系统浏览器。'
+          : '需要通过 https 或 localhost 访问，浏览器才会开放麦克风。',
+      });
     }
-
-    environmentReady = !blocked;
-    syncStartButton();
-
-    bannerLatency.hidden = !diag.latencyRisk;
-    if (diag.latencyRisk) {
-      bannerLatencyText.textContent = diag.bluetoothSuspected
-        ? '检测到蓝牙输出设备或高延迟输出（outputLatency 偏高）。蓝牙端到端延迟通常 100–300 ms，建议改用有线耳机。'
-        : `检测到输出延迟偏高（outputLatency ${formatMs(diag.outputLatencyMs)}），监听可能有拖尾。`;
+    if (engineState === 'requesting' || engineState === 'ready') {
+      risks.push({
+        tone: 'info',
+        icon: '…',
+        title: '正在请求麦克风',
+        body: '请在系统弹窗中选择「允许」。若没有弹窗，点地址栏的麦克风图标查看是否被拦截。',
+      });
     }
+    if (live && params.monitorBoost) {
+      risks.push({
+        tone: 'danger',
+        icon: '!',
+        title: '外放增强已开启',
+        body: '上限 +24 dB。请把系统音量降到 50% 以下、保持 1.5 m 以上；出现尖啸立即关闭。',
+        action: feedbackRisk ? '降 6 dB' : '关闭增强',
+        act: feedbackRisk ? 'minus6' : 'boostOff',
+      });
+    }
+    if (live && feedbackRisk) {
+      risks.push({
+        tone: 'danger',
+        icon: '!',
+        title: '疑似啸叫',
+        body: '检测到持续高电平。请立即降低增益或改用耳机；软件只提示，不会自动降增益。',
+        action: '降 6 dB',
+        act: 'minus6',
+      });
+    }
+    if (live && diag.latencyRisk && !bluetoothDismissed) {
+      risks.push({
+        tone: 'warn',
+        icon: '!',
+        title: '检测到蓝牙或高延迟输出',
+        body: '端到端通常 100–300 ms，监听会明显拖尾。建议改用有线耳机。',
+        action: '知道了',
+        act: 'dismissBt',
+      });
+    }
+    if (live && params.mode === 'speaker' && !params.monitorBoost) {
+      risks.push({
+        tone: 'info',
+        icon: 'i',
+        title: '外放模式',
+        body: '让手机与麦克风保持 1.5 m 以上，并对准听众而不是自己。',
+      });
+    }
+    return risks;
+  }
 
-    bannerSpeaker.hidden = diag.mode !== 'speaker';
-    if (diag.mode === 'speaker') {
-      const ec = capture?.echoCancellation;
-      if (diag.monitorBoost) {
-        bannerSpeakerText.textContent =
-          '外放增强已开启（上限 +24 dB），啸叫风险显著升高。请把系统音量降到 50% 以下、让扬声器与麦克风保持 1.5 m 以上；出现啸叫立即关闭增强或改用耳机。';
-      } else if (diag.echoCancellation && ec === false) {
-        bannerSpeakerText.textContent =
-          '已请求开启回声消除，但设备未接受（实际仍关闭）。请保持 1.5 m 以上距离，或改用耳机。';
-      } else if (ec === true) {
-        bannerSpeakerText.textContent =
-          '回声消除已开启（会压低声量、音色发闷并略增延迟）。请让麦克风与扬声器保持 1.5 m 以上，仍建议戴耳机。';
-      } else if (ec === false) {
-        bannerSpeakerText.textContent =
-          '外放默认关闭回声消除，声音更接近原声，但更容易啸叫。请保持 1.5 m 以上距离；回声明显时可手动开启 EC。';
-      } else {
-        bannerSpeakerText.textContent =
-          '外放默认关闭 EC，上限 +18 dB。请让麦克风与扬声器保持 1.5 m 以上，仍建议戴耳机。';
+  function renderBanners(): void {
+    const risks = buildRisks();
+    bannerSlot.innerHTML = '';
+    bannerSlot.hidden = risks.length === 0;
+    if (risks.length === 0) return;
+
+    const shown = expandedBanners ? risks : risks.slice(0, 1);
+    for (const risk of shown) {
+      const banner = document.createElement('div');
+      banner.className = 'banner';
+      banner.dataset.tone = risk.tone;
+      banner.setAttribute('role', risk.tone === 'danger' ? 'alert' : 'status');
+
+      const icon = document.createElement('span');
+      icon.className = 'b-icon';
+      icon.setAttribute('aria-hidden', 'true');
+      icon.textContent = risk.icon;
+
+      const body = document.createElement('div');
+      body.className = 'b-body';
+      const title = document.createElement('strong');
+      title.textContent = risk.title;
+      const text = document.createElement('p');
+      text.textContent = risk.body;
+      body.append(title, text);
+
+      banner.append(icon, body);
+      if (risk.action && risk.act) {
+        const action = document.createElement('button');
+        action.type = 'button';
+        action.className = 'b-action';
+        action.dataset.act = risk.act;
+        action.textContent = risk.action;
+        banner.append(action);
       }
+      bannerSlot.append(banner);
+    }
+
+    if (risks.length > 1) {
+      const more = document.createElement('p');
+      more.className = 'banner-more';
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.dataset.act = 'toggleBanners';
+      toggle.textContent = expandedBanners ? '收起' : `还有 ${risks.length - 1} 条提示`;
+      more.append(toggle);
+      bannerSlot.append(more);
     }
   }
 
-  function renderMeters(frame: MeterFrame | null): void {
-    const inputDbValue = frame ? frame.inputDb : -100;
-    const inputPeakDb = frame ? frame.inputPeakDb : -100;
-    const outputDbValue = frame ? frame.outputDb : -100;
-
-    if (frame) {
-      const boundedPeak = Math.min(0, inputPeakDb);
-      if (boundedPeak >= heldPeakDb) {
-        heldPeakDb = boundedPeak;
-        heldPeakAt = frame.at;
-      } else if (frame.at - heldPeakAt > 1200) {
-        heldPeakDb = Math.max(boundedPeak, heldPeakDb - 0.6);
-      }
-    }
-
-    const inputRatio = levelToRatio(inputDbValue);
-    const peakRatio = levelToRatio(heldPeakDb);
-    const outputRatio = levelToRatio(outputDbValue);
-
-    inputFill.style.clipPath = `inset(0 ${Math.round((1 - inputRatio) * 100)}% 0 0)`;
-    outputFill.style.clipPath = `inset(0 ${Math.round((1 - outputRatio) * 100)}% 0 0)`;
-    inputPeak.style.left = `${Math.round(peakRatio * 100)}%`;
-    inputMeter.classList.toggle('has-peak', heldPeakDb > -60);
-    inputMeter.classList.toggle('is-hot', inputPeakDb >= -3);
-    inputMeter.setAttribute('aria-valuenow', Math.max(-60, inputDbValue).toFixed(0));
-    outputMeter.setAttribute('aria-valuenow', Math.max(-60, outputDbValue).toFixed(0));
-
-    inputDb.textContent = `${formatDb(inputDbValue)} dBFS`;
-    inputPeakText.textContent = `峰值 ${formatDb(heldPeakDb)} dBFS`;
-    outputDbEl.textContent = `${formatDb(outputDbValue)} dBFS`;
-    clipTag.hidden = !frame?.clipping;
-
-    bannerFeedback.hidden = !frame?.feedbackRisk;
-  }
-
-  function renderError(error: EngineError | null): void {
-    errorPanel.hidden = error === null;
+  function renderErrorView(): void {
+    const error = errorView();
     if (!error) return;
-    errorCode.textContent = error.code;
-    errorTitle.textContent = error.title;
-    errorDetail.textContent = error.detail;
-    errorAction.textContent = error.action;
-    retryBtn.hidden = !error.retryable;
+    errCode.textContent = error.code;
+    errTitle.textContent = error.copy.title;
+    errDesc.textContent = error.copy.desc;
+    errHint.textContent = error.copy.hint;
+
+    errPaths.innerHTML = '';
+    errPaths.hidden = error.copy.paths.length === 0;
+    if (error.copy.paths.length > 0) {
+      const heading = document.createElement('p');
+      heading.className = 'step-title';
+      heading.textContent = '恢复路径';
+      errPaths.append(heading);
+      for (const [label, path] of error.copy.paths) {
+        const row = document.createElement('div');
+        row.className = 'path-row';
+        const name = document.createElement('b');
+        name.textContent = label;
+        const value = document.createElement('span');
+        value.textContent = path;
+        row.append(name, value);
+        errPaths.append(row);
+      }
+    }
+  }
+
+  function renderMeters(next: MeterFrame | null): void {
+    const inputDb = next ? next.inputDb : -100;
+    const outputDb = next ? next.outputDb : -100;
+
+    const silent = !next || inputDb <= -60;
+    inFill.style.clipPath = `inset(0 ${Math.round((1 - levelToRatio(inputDb)) * 100)}% 0 0)`;
+    outFill.style.clipPath = `inset(0 ${Math.round((1 - levelToRatio(outputDb)) * 100)}% 0 0)`;
+    inVal.textContent = formatLevel(inputDb);
+    outVal.textContent = formatLevel(outputDb);
+
+    const limited = Boolean(next?.clipping);
+    if (limited) {
+      deltaChip.textContent = '限幅中';
+      deltaChip.dataset.tone = 'warn';
+    } else if (next && inputDb > -60) {
+      deltaChip.textContent = formatSignedDb(outputDb - inputDb);
+      deltaChip.dataset.tone = params.gainDb > 0 ? 'muted' : '';
+    } else {
+      deltaChip.textContent = '— dB';
+      deltaChip.dataset.tone = 'muted';
+    }
+
+    pushGainBtn.hidden = !(engineState === 'running' && params.gainDb <= 0);
+    pushGainBtn.textContent = `推到上限 +${params.maxGainDb} dB 试听`;
+
+    proofText.textContent = limited
+      ? '输出已接近满刻度，限幅器正在工作：听到的是被压住的峰值，不是更大的声音。'
+      : silent
+        ? '输入接近静音，电平表归零；这不代表链路故障，靠近麦克风说话即可。'
+        : params.gainDb <= 0
+          ? '当前设定 ≤ 0 dB，输出比输入更小——这时候只会更轻，不是放大。往右推过 0 dB 才会明显变大。'
+          : '输出电平高于输入，说明放大真的发生了。偏差超过 1.5 dB 说明限幅或 EC 在吃增益。';
+
+    const risk = Boolean(next?.feedbackRisk);
+    if (risk !== feedbackRisk) {
+      feedbackRisk = risk;
+      renderBanners();
+      renderBottom();
+    }
+  }
+
+  function renderAll(): void {
+    renderStatus();
+    renderLatencyBadge();
+    renderGain();
+    renderBottom();
+    renderBanners();
+    renderErrorView();
   }
 
   function showToast(title: string, detail: string): void {
-    while (toasts.children.length >= 3) toasts.firstElementChild?.remove();
+    while (toasts.children.length >= 2) toasts.firstElementChild?.remove();
     const toast = document.createElement('div');
     toast.className = 'toast';
     const strong = document.createElement('strong');
@@ -350,85 +781,363 @@ export function mountApp(engine: AudioEngine): void {
     toast.append(strong, paragraph);
     toasts.append(toast);
     window.setTimeout(() => {
-      toast.classList.add('is-leaving');
+      toast.style.transition = 'opacity .2s';
+      toast.style.opacity = '0';
       window.setTimeout(() => toast.remove(), 220);
-    }, 5200);
+    }, 3200);
   }
 
-  const initial = engine.getDiagnostics();
-  renderState(initial.state);
-  renderParams({
-    mode: initial.mode,
-    monitorBoost: initial.monitorBoost,
-    echoCancellation: initial.echoCancellation,
-    gainDb: initial.gainDb,
-    maxGainDb: initial.maxGainDb,
-    minGainDb: -40,
-  });
-  renderDiagnostics(initial);
-  renderError(null);
-  renderMeters(null);
+  // ---------- 弹层 ----------
+  let activeSheet: { layer: HTMLElement; close: () => void } | null = null;
 
-  startBtn.addEventListener('click', () => {
-    if (currentState === 'running') {
-      void engine.stop();
-    } else if (currentState === 'suspended') {
-      void engine.resume();
-    } else {
-      void engine.start();
+  function closeSheet(): void {
+    activeSheet?.close();
+  }
+
+  function openSheet(layer: HTMLElement, focusSelector: string): void {
+    closeSheet();
+    layer.hidden = false;
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const focusTarget =
+      layer.querySelector<HTMLElement>(focusSelector) ?? layer.querySelector<HTMLElement>('button');
+    focusTarget?.focus();
+
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        close();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const nodes = Array.from(
+        layer.querySelectorAll<HTMLElement>(
+          'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((node) => !node.hidden && !node.hasAttribute('disabled'));
+      if (nodes.length === 0) return;
+      const first = nodes[0];
+      const last = nodes[nodes.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+
+    function close(): void {
+      layer.hidden = true;
+      document.removeEventListener('keydown', onKeyDown);
+      activeSheet = null;
+      previous?.focus();
     }
+
+    document.addEventListener('keydown', onKeyDown);
+    activeSheet = { layer, close };
+  }
+
+  for (const layer of document.querySelectorAll<HTMLElement>('.sheet-layer')) {
+    layer.addEventListener('click', (event) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.dataset.close === '1') closeSheet();
+    });
+  }
+
+  // ---------- 动作 ----------
+  async function startListening(): Promise<void> {
+    recoveryError = null;
+    resumeFailures = 0;
+    latestError = null;
+    await engine.start();
+  }
+
+  async function stopListening(): Promise<void> {
+    recoveryError = null;
+    resumeFailures = 0;
+    busyLabel = null;
+    await engine.stop();
+  }
+
+  async function resumeListening(): Promise<void> {
+    if (engineState !== 'suspended') return;
+    const ok = await engine.resume();
+    if (ok) {
+      resumeFailures = 0;
+      recoveryError = null;
+      renderAll();
+      return;
+    }
+    resumeFailures += 1;
+    if (resumeFailures >= 2) {
+      recoveryError = {
+        code: 'DEVICE_LOST',
+        title: '恢复失败',
+        detail: '连续两次恢复失败。请刷新页面后重新开始监听；麦克风已释放。',
+        action: '刷新页面后重新开始监听',
+        retryable: false,
+      };
+      await engine.stop();
+      renderAll();
+      return;
+    }
+    showToast('恢复失败', '请再点一次「恢复监听」；连续失败两次会提示刷新页面并释放麦克风。');
+    renderAll();
+  }
+
+  async function changePosture(next: MonitorMode): Promise<void> {
+    if (busyLabel || next === params.mode) return;
+    if (engineState === 'requesting' || engineState === 'ready') {
+      renderParams({ ...params });
+      return;
+    }
+    if (engineState !== 'running') {
+      await engine.setMonitorMode(next);
+      return;
+    }
+    const seqBefore = noticeSeq;
+    busyLabel = '正在切换采集设置…';
+    waitTitle.textContent = '正在切换采集设置…';
+    waitDesc.textContent = '切换期间会静音约 1 秒，这是重建麦克风采集链路的正常现象。';
+    renderAll();
+    try {
+      await engine.setMonitorMode(next);
+    } finally {
+      busyLabel = null;
+      renderAll();
+    }
+    if (noticeSeq === seqBefore) {
+      showToast(
+        next === 'speaker' ? '已切到外放' : '已切到耳机优先',
+        next === 'speaker'
+          ? '请保持 1.5 m 以上；EC 默认关闭，回声明显时再开。'
+          : '声学闭环被物理切断，是最稳的用法。',
+      );
+    }
+  }
+
+  async function toggleEchoCancellation(enabled: boolean): Promise<void> {
+    if (busyLabel || engineState !== 'running') {
+      ecSwitch.checked = params.echoCancellation;
+      return;
+    }
+    const seqBefore = noticeSeq;
+    busyLabel = '正在切换采集设置…';
+    waitTitle.textContent = '正在切换采集设置…';
+    waitDesc.textContent = 'EC 属于采集期约束，切换会重建麦克风链路并静音约 1 秒。';
+    renderAll();
+    try {
+      await engine.setEchoCancellation(enabled);
+    } finally {
+      busyLabel = null;
+      renderAll();
+    }
+    if (noticeSeq === seqBefore) {
+      const actual = engine.getDiagnostics().capture?.echoCancellation;
+      showToast(
+        enabled ? 'EC 已开启' : 'EC 已关闭',
+        `实际生效：${actual === true ? '开' : actual === false ? '关' : '未知'}。${
+          enabled ? '声音会更小更闷、延迟略增。' : '放大更明显，但更容易啸叫。'
+        }`,
+      );
+    }
+  }
+
+  function pushGainToLimit(): void {
+    engine.setGain(params.maxGainDb);
+    showToast(
+      `已推到上限 +${params.maxGainDb} dB`,
+      params.mode === 'speaker'
+        ? '现在能听出放大了。若出现尖啸，立即降低或改用耳机。'
+        : '耳机模式没有声学闭环，可以放心听。',
+    );
+  }
+
+  function lowerBy6(): void {
+    engine.setGain(params.gainDb - 6);
+    showToast('已降低 6 dB', `当前 ${formatGain(params.gainDb)} dB。若仍啸叫，继续降低或改戴耳机。`);
+  }
+
+  // ---------- 事件绑定 ----------
+  btnPrimary.addEventListener('click', () => {
+    if (busyLabel || envBlocked()) return;
+    if (engineState === 'running') {
+      void stopListening();
+      return;
+    }
+    if (engineState === 'suspended') {
+      void resumeListening();
+      return;
+    }
+    if (engineState === 'error') {
+      const error = errorView();
+      if (error && !error.copy.retry) {
+        window.location.reload();
+        return;
+      }
+      void startListening();
+      return;
+    }
+    if (engineState === 'idle') void startListening();
   });
 
-  retryBtn.addEventListener('click', () => {
-    renderError(null);
-    void engine.start();
+  btnSecondary.addEventListener('click', () => {
+    if (engineState === 'suspended') {
+      void stopListening();
+      return;
+    }
+    window.location.reload();
+  });
+
+  veilResume.addEventListener('click', () => {
+    void resumeListening();
+  });
+
+  veilStop.addEventListener('click', () => {
+    void stopListening();
   });
 
   gainSlider.addEventListener('input', () => {
     engine.setGain(Number(gainSlider.value));
   });
 
-  for (const input of modeInputs) {
+  for (const input of postureInputs) {
     input.addEventListener('change', () => {
-      if (input.checked) void engine.setMonitorMode(input.value as MonitorMode);
+      if (input.checked) void changePosture(input.value as MonitorMode);
     });
   }
 
-  boostToggle.addEventListener('change', () => {
-    if (!boostToggle.checked) {
+  boostSwitch.addEventListener('change', () => {
+    if (!boostSwitch.checked) {
       engine.setMonitorBoost(false);
       return;
     }
-    // 先恢复视觉状态，用户确认后再真正开启
-    boostToggle.checked = false;
-    if (typeof boostDialog.showModal === 'function') {
-      boostDialog.showModal();
-    } else {
-      engine.setMonitorBoost(true);
-    }
+    boostSwitch.checked = false;
+    openSheet(boostSheet, '#boostCancel');
   });
 
-  boostConfirmBtn.addEventListener('click', () => {
-    boostDialog.close();
+  boostCancel.addEventListener('click', () => {
+    closeSheet();
+    boostSwitch.checked = params.monitorBoost;
+  });
+
+  boostConfirm.addEventListener('click', () => {
+    closeSheet();
     engine.setMonitorBoost(true);
   });
 
-  boostCancelBtn.addEventListener('click', () => {
-    boostDialog.close();
+  ecSwitch.addEventListener('change', () => {
+    void toggleEchoCancellation(ecSwitch.checked);
   });
 
-  ecToggle.addEventListener('change', () => {
-    void engine.setEchoCancellation(ecToggle.checked);
+  latencyBtn.addEventListener('click', () => {
+    openSheet(diagSheet, '.sheet');
   });
 
-  engine.on('state', ({ state }) => renderState(state));
-  engine.on('params', renderParams);
-  engine.on('diagnostics', renderDiagnostics);
-  engine.on('meters', renderMeters);
-  engine.on('error', renderError);
-  engine.on('notice', (notice) => showToast(notice.title, notice.detail));
+  diagMoreBtn.addEventListener('click', () => {
+    openSheet(diagSheet, '.sheet');
+  });
+
+  pushGainBtn.addEventListener('click', pushGainToLimit);
+
+  document.addEventListener('click', (event) => {
+    const target = event.target as HTMLElement | null;
+    const button = target?.closest<HTMLElement>('[data-act]');
+    if (!button) return;
+    switch (button.dataset.act) {
+      case 'boost':
+        openSheet(boostSheet, '#boostCancel');
+        break;
+      case 'boostOff':
+        engine.setMonitorBoost(false);
+        break;
+      case 'minus6':
+        lowerBy6();
+        break;
+      case 'zero':
+        engine.setGain(0);
+        break;
+      case 'speaker':
+        void changePosture('speaker');
+        break;
+      case 'dismissBt':
+        bluetoothDismissed = true;
+        renderBanners();
+        break;
+      case 'toggleBanners':
+        expandedBanners = !expandedBanners;
+        renderBanners();
+        break;
+      default:
+        break;
+    }
+  });
+
+  // ---------- 引擎事件 ----------
+  engine.on('state', ({ state, previous }) => {
+    engineState = state;
+    if (state === 'running') {
+      sessionStartedAt = Date.now();
+      resumeFailures = 0;
+      recoveryError = null;
+    } else if (state === 'idle' || state === 'error') {
+      sessionStartedAt = null;
+      feedbackRisk = false;
+      bluetoothDismissed = false;
+      expandedBanners = false;
+      if (state === 'idle') recoveryError = null;
+      renderMeters(null);
+    }
+    if (previous === 'suspended' && state === 'running') {
+      resumeFailures = 0;
+    }
+    renderAll();
+  });
+
+  engine.on('params', (next) => {
+    renderParams(next);
+  });
+
+  engine.on('diagnostics', (next) => {
+    renderDiagnostics(next);
+  });
+
+  engine.on('meters', (next) => {
+    renderMeters(next);
+  });
+
+  engine.on('error', (error) => {
+    latestError = error;
+    renderAll();
+  });
+
+  engine.on('notice', (notice) => {
+    noticeSeq += 1;
+    showToast(notice.title, notice.detail);
+  });
+
+  window.setInterval(() => {
+    if (engineState === 'running' && sessionStartedAt !== null) {
+      statusMeta.textContent = `${params.mode === 'speaker' ? '外放' : '耳机优先'} · ${clockText(sessionStartedAt)}`;
+    }
+  }, 1000);
 
   window.addEventListener('pagehide', (event) => {
     if (!event.persisted) engine.dispose();
   });
+
+  // ---------- 初始渲染 ----------
+  engineState = diag.state;
+  renderParams({
+    mode: diag.mode,
+    monitorBoost: diag.monitorBoost,
+    echoCancellation: diag.echoCancellation,
+    gainDb: diag.gainDb,
+    maxGainDb: diag.maxGainDb,
+    minGainDb: -40,
+  });
+  renderDiagnostics(diag);
+  renderMeters(null);
+  renderAll();
+  content.scrollTop = 0;
 }
