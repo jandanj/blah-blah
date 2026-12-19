@@ -662,7 +662,7 @@ export class AudioEngine {
       input.peakDb + this.gainDb < LIMITER_THRESHOLD_DB - 1 &&
       output.peakDb < LIMITER_THRESHOLD_DB
     ) {
-      const delta = output.rmsDb - input.rmsDb - this.gainDb;
+      const delta = output.peakDb - input.peakDb - this.gainDb;
       if (Number.isFinite(delta)) {
         this.gainAccuracyEma =
           this.gainAccuracyEma === null ? delta : this.gainAccuracyEma * 0.85 + delta * 0.15;

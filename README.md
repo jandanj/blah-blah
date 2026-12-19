@@ -83,7 +83,7 @@ npm run test:watch # 监听模式
 - 外放增强：仅外放模式生效，主增益上限 +24 dB；切耳机、停止监听、从挂起恢复后自动关闭
 - 采集约束默认：`echoCancellation: false`、`noiseSuppression: false`、`autoGainControl: false`、`channelCount: 1`、`sampleRate: 48000`；约束不满足时自动降级一次，并以 `track.getSettings()` 回读值展示
 - EC 为外放模式的可选开关：开启后会压低声量、音色发闷并略增延迟，仅在回声明显时使用
-- **增益健康度**：`gainAccuracyDb = 输出 RMS − 输入 RMS − 设定增益`（仅在输入可测且未被限幅压缩时采样，取滑动平均）；`gainDriftDb = 当前增益 − 用户最后一次设定值`，用于发现"系统偷偷改增益"的回归
+- **增益健康度**：`gainAccuracyDb = 输出峰值 − 输入峰值 − 设定增益`（仅在输入可测且未被限幅压缩时采样，取滑动平均）；`gainDriftDb = 当前增益 − 用户最后一次设定值`，用于发现"系统偷偷改增益"的回归
 
 ## 核心契约
 

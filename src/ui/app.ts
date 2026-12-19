@@ -736,7 +736,7 @@ export function mountApp(engine: AudioEngine): void {
       deltaChip.dataset.tone = 'warn';
     } else if (next && inputDb > -60) {
       deltaChip.textContent = formatSignedDb(outputDb - inputDb);
-      deltaChip.dataset.tone = params.gainDb > 0 ? 'muted' : '';
+      deltaChip.dataset.tone = params.gainDb > 0 ? '' : 'muted';
     } else {
       deltaChip.textContent = '— dB';
       deltaChip.dataset.tone = 'muted';
