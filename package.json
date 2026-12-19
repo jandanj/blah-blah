@@ -9,9 +9,13 @@
     "preview": "vite preview --host 0.0.0.0 --port 4173 --strictPort",
     "test": "vitest run",
     "test:watch": "vitest",
-    "build:native": "tsc --noEmit && vite build --config vite.native.config.ts",
+    "build:native": "npm run check:native && tsc --noEmit && vite build --config vite.native.config.ts",
+    "check:native": "node -e \"const fs=require('fs');const path=require('path');const need=['@capacitor/core','@capacitor/ios','@capacitor/cli'];const miss=need.filter((p)=>!fs.existsSync(path.join('node_modules',p,'package.json')));if(miss.length){console.error('[native] 缺少依赖：'+miss.join(', '));console.error('[native] 切换分支或拉取新提交后必须重新执行 npm ci（不要加 --omit=dev），再重试。');process.exit(1)}\"",
     "sync:ios": "npm run build:native && cap sync ios",
     "open:ios": "cap open ios"
+  },
+  "engines": {
+    "node": ">=22.0.0"
   },
   "devDependencies": {
     "@capacitor/cli": "^8.7.1",

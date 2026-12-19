@@ -15,5 +15,7 @@
     "verbatimModuleSyntax": true,
     "useDefineForClassFields": true
   },
-  "include": ["src", "native-app", "vite.config.ts", "vite.native.config.ts", "capacitor.config.ts"]
+  // capacitor.config.ts 由 Capacitor CLI（devDependency）校验，不放进 Web 构建的类型检查，
+  // 避免 RC 的 npm run build 依赖原生工具链。
+  "include": ["src", "native-app", "vite.config.ts", "vite.native.config.ts"]
 }
