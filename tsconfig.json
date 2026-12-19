@@ -15,5 +15,5 @@
     "verbatimModuleSyntax": true,
     "useDefineForClassFields": true
   },
-  "include": ["src", "vite.config.ts"]
+  "include": ["src", "native-app", "vite.config.ts", "vite.native.config.ts", "capacitor.config.ts"]
 }

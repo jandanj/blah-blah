@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b0d10" />
+    <title>扩音路由验证 · 技术骨架</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <main class="page">
+      <header class="head">
+        <h1>扩音路由验证</h1>
+        <p class="sub">Capacitor 壳 + iOS 原生 <code>MegaphoneAudio</code> · 技术骨架，不是产品 UI</p>
+      </header>
+
+      <section class="card" id="envCard">
+        <div class="row">
+          <span class="k">运行环境</span>
+          <span class="v" id="envPlatform">检测中…</span>
+        </div>
+        <div class="row">
+          <span class="k">原生插件</span>
+          <span class="v" id="envPlugin">检测中…</span>
+        </div>
+        <div class="row">
+          <span class="k">UA</span>
+          <span class="v small" id="envUA">—</span>
+        </div>
+      </section>
+
+      <section class="card verdict" id="verdictCard" data-state="unknown">
+        <div class="verdict-label">当前输出端口</div>
+        <div class="verdict-port" id="verdictPort">未查询</div>
+        <div class="verdict-flag" id="verdictFlag">是否走底部扬声器：未知</div>
+      </section>
+
+      <section class="card">
+        <div class="steps">
+          <button id="btnMic" type="button" class="primary">1. 开始麦克风 + ensureSpeaker</button>
+          <button id="btnTone" type="button">2. 播放 1 kHz 测试音（−20 dBFS）</button>
+          <button id="btnLoop" type="button">3. 麦克风直通</button>
+          <button id="btnRoute" type="button">重新查询路由</button>
+          <button id="btnStop" type="button" class="danger">停止全部</button>
+        </div>
+        <p class="hint">
+          一分钟验证：按 1 → 看「是否走底部扬声器」→ 按 2 听测试音是不是从底部出声 →（可选）按 3
+          对着麦克风说话，听扬声器里有没有自己的声音。
+        </p>
+      </section>
+
+      <section class="card">
+        <h2>诊断</h2>
+        <dl class="diag" id="diagList">
+          <div><dt>portType</dt><dd id="dPortType">—</dd></div>
+          <div><dt>portName</dt><dd id="dPortName">—</dd></div>
+          <div><dt>category</dt><dd id="dCategory">—</dd></div>
+          <div><dt>mode</dt><dd id="dMode">—</dd></div>
+          <div><dt>override(.speaker)</dt><dd id="dOverride">—</dd></div>
+          <div><dt>采样率</dt><dd id="dSampleRate">—</dd></div>
+          <div><dt>IO buffer</dt><dd id="dIOBuffer">—</dd></div>
+          <div><dt>输出声道</dt><dd id="dChannels">—</dd></div>
+          <div><dt>系统输出音量</dt><dd id="dVolume">—</dd></div>
+          <div><dt>麦克风</dt><dd id="dMic">—</dd></div>
+          <div><dt>AudioContext</dt><dd id="dCtx">—</dd></div>
+        </dl>
+      </section>
+
+      <section class="card">
+        <h2>事件</h2>
+        <ol class="log" id="log"></ol>
+      </section>
+
+      <footer class="foot">
+        <p>
+          本页只验证路由，不做扩音 DSP；不含外接设备（蓝牙 / 3.5 mm / USB）逻辑。声音只在本机处理，不录音、不上传。
+        </p>
+      </footer>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
