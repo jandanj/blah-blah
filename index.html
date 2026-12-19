@@ -100,6 +100,7 @@
                 <span class="range-edge">−40 dB</span>
                 <span class="limit-note" id="gainLimit">安全上限 +6.0 dB</span>
               </div>
+              <p class="gain-risk" id="gainRisk" hidden>高啸叫风险：主增益已超过 0 dB，请谨慎使用。</p>
             </div>
 
             <div class="control-block">
@@ -116,7 +117,7 @@
                   <input type="radio" name="monitorMode" value="speaker" />
                   <span class="segment-body">
                     <span class="segment-title">外放</span>
-                    <span class="segment-desc">开启 echoCancellation，音色会变化</span>
+                    <span class="segment-desc">默认关闭 EC，上限 +18 dB</span>
                   </span>
                 </label>
               </div>
@@ -126,7 +127,7 @@
                 <label class="switch-row" for="boostToggle">
                   <span class="switch-copy">
                     <span class="switch-title">外放增强 <span class="tag-warn">高风险</span></span>
-                    <span class="switch-desc">主增益上限 −2 → 0 dB，更容易啸叫</span>
+                    <span class="switch-desc">主增益上限 +18 → +24 dB，更容易啸叫</span>
                   </span>
                   <input
                     class="switch"
@@ -140,6 +141,16 @@
                   增强已开启：先把系统音量降到 50% 以下，并让手机/扬声器与麦克风保持 1.5 m
                   以上；出现啸叫立即关闭增强或改用耳机。
                 </p>
+              </div>
+
+              <div class="boost-block ec-block" id="ecBlock" hidden>
+                <label class="switch-row" for="ecToggle">
+                  <span class="switch-copy">
+                    <span class="switch-title">回声消除（EC）</span>
+                    <span class="switch-desc">更小声、更闷、延迟略增；仅在回声明显时开启</span>
+                  </span>
+                  <input class="switch" id="ecToggle" type="checkbox" role="switch" />
+                </label>
               </div>
             </div>
           </section>
@@ -160,14 +171,21 @@
                 <span class="risk-tag risk-tag-warn">啸叫</span>
                 <div>
                   <strong>软件不消除啸叫</strong>
-                  <p>只做增益上限、限幅（−6 dBFS / 20:1）与 100–120 Hz 高通；普通档持续高电平 0.9 s 回调 3 dB，外放增强档 0.45 s 即回调 4 dB。</p>
+                  <p>只做增益上限、限幅（−1 dBFS / 12:1）与 80–100 Hz 高通；检测到持续高电平只提示，不自动降低增益。</p>
                 </div>
               </li>
               <li>
                 <span class="risk-tag risk-tag-warn">增强</span>
                 <div>
                   <strong>外放增强风险更高</strong>
-                  <p>上限放宽到 0 dB 后更容易形成声学回授。开启需二次确认，建议降低系统音量并拉开手机与麦克风距离。</p>
+                  <p>上限从 +18 dB 放宽到 +24 dB，更容易形成声学回授。开启需二次确认，建议降低系统音量并拉开手机与麦克风距离。</p>
+                </div>
+              </li>
+              <li>
+                <span class="risk-tag risk-tag-info">EC</span>
+                <div>
+                  <strong>外放默认关闭回声消除</strong>
+                  <p>EC 会压掉自己的声音并让音色发闷、延迟略增；仅在回声明显时手动开启。</p>
                 </div>
               </li>
               <li>
@@ -234,7 +252,7 @@
           <section class="card card-diag" aria-labelledby="diagTitle">
             <div class="card-head">
               <h2 id="diagTitle">状态与诊断</h2>
-              <span class="badge badge-muted" id="limiterBadge">限幅常开 · −6 dBFS · 20:1</span>
+              <span class="badge badge-muted" id="limiterBadge">限幅常开 · −1 dBFS · 12:1</span>
             </div>
 
             <h3 class="diag-heading">延迟与采样率</h3>
@@ -256,7 +274,15 @@
                 <dd class="mono" id="diagOutputLatency">—</dd>
               </div>
               <div class="diag-item">
-                <dt>估算处理+输出延迟</dt>
+                <dt>渲染估算（base+output）</dt>
+                <dd class="mono" id="diagRenderLatency">—</dd>
+              </div>
+              <div class="diag-item">
+                <dt>采集估算（常量）</dt>
+                <dd class="mono" id="diagCaptureLatency">30–45 ms</dd>
+              </div>
+              <div class="diag-item">
+                <dt>端到端估算（未含实测）</dt>
                 <dd class="mono" id="diagEstLatency">—</dd>
               </div>
               <div class="diag-item">

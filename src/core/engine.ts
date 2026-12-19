@@ -2,11 +2,14 @@ import { createError, normalizeError } from './errors';
 import { AudioChain } from './graph';
 import { FeedbackGuard, GUARD_PROFILES } from './meters';
 import {
+  CAPTURE_LATENCY_MAX_MS,
+  CAPTURE_LATENCY_MIN_MS,
   clampGain,
   GAIN_DEFAULT_DB,
   GAIN_MIN_DB,
   GAIN_RAMP_MS,
   HIGH_PASS_HZ,
+  LIMITER_THRESHOLD_DB,
   maxGainDb,
   MODE_RAMP_MS,
 } from './params';
@@ -58,6 +61,8 @@ export class AudioEngine {
   private outputHints: OutputHint[] = [];
   private lastDeviceId: string | undefined;
   private echoCancellationRequested = false;
+  private echoCancellationEnabled = false;
+  private gainAdjusted = false;
 
   private meterStop: (() => void) | null = null;
   private diagnosticsStop: (() => void) | null = null;
@@ -114,7 +119,9 @@ export class AudioEngine {
       await this.platform.ensureContext();
       if (token !== this.token) return;
 
-      const wantEchoCancellation = this.mode === 'speaker';
+      if (!this.gainAdjusted) this.gainDb = GAIN_DEFAULT_DB[this.mode];
+      this.emitParams();
+      const wantEchoCancellation = this.mode === 'speaker' && this.echoCancellationEnabled;
       const result = await this.platform.openCapture({
         deviceId,
         echoCancellation: wantEchoCancellation,
@@ -203,6 +210,7 @@ export class AudioEngine {
 
   setGain(db: number, rampMs = GAIN_RAMP_MS): void {
     if (this.disposed) return;
+    this.gainAdjusted = true;
     const max = maxGainDb(this.mode, this.monitorBoost);
     const clamped = clampGain(this.mode, db, this.monitorBoost);
     if (db > max) {
@@ -229,7 +237,7 @@ export class AudioEngine {
   }
 
   /**
-   * 外放增强：仅在外放模式下生效，把主增益上限从 −2 dB 放宽到 0 dB。
+   * 外放增强：仅在外放模式下生效，把主增益上限从 +18 dB 放宽到 +24 dB。
    * 开启后啸叫守卫切换到更敏感的档位；耳机模式调用无效。
    */
   setMonitorBoost(enabled: boolean): void {
@@ -266,11 +274,16 @@ export class AudioEngine {
     if (this.disposed || mode === this.mode) return;
     const previousMode = this.mode;
     const previousBoost = this.monitorBoost;
+    const previousEchoCancellation = this.echoCancellationEnabled;
     const wasBoost = this.monitorBoost;
     this.mode = mode;
-    if (mode === 'headphone') this.monitorBoost = false;
+    if (mode === 'headphone') {
+      this.monitorBoost = false;
+      this.echoCancellationEnabled = false;
+    }
     this.applyGuardProfile();
 
+    if (!this.gainAdjusted) this.gainDb = GAIN_DEFAULT_DB[mode];
     const before = this.gainDb;
     this.gainDb = clampGain(mode, this.gainDb, this.monitorBoost);
     this.chain?.setGainDb(this.gainDb, MODE_RAMP_MS);
@@ -281,7 +294,7 @@ export class AudioEngine {
       this.notice(
         'MODE_SPEAKER',
         '已切到外放模式',
-        '将请求开启回声消除，音色会变（可能发闷）；麦克风与扬声器至少保持 1.5 m，仍建议戴耳机。',
+        '外放默认关闭回声消除（EC），音色更接近原声；若回声明显，可在下方按需开启 EC。麦克风与扬声器至少保持 1.5 m，仍建议戴耳机。',
       );
     }
     if (wasBoost && !this.monitorBoost) {
@@ -291,7 +304,7 @@ export class AudioEngine {
         '切回耳机模式后不再生效，主增益上限恢复 +6.0 dB。',
       );
     }
-    if (before !== this.gainDb) {
+    if (this.gainDb < before) {
       this.notice(
         'GAIN_LIMITED',
         '增益已下调',
@@ -304,7 +317,7 @@ export class AudioEngine {
       return;
     }
 
-    const wantEchoCancellation = mode === 'speaker';
+    const wantEchoCancellation = mode === 'speaker' && this.echoCancellationEnabled;
     if (this.echoCancellationRequested === wantEchoCancellation) {
       this.emitDiagnostics();
       return;
@@ -332,7 +345,9 @@ export class AudioEngine {
       const normalized = normalizeError(error);
       this.mode = previousMode;
       this.monitorBoost = previousBoost;
+      this.echoCancellationEnabled = previousEchoCancellation;
       this.applyGuardProfile();
+      if (!this.gainAdjusted) this.gainDb = GAIN_DEFAULT_DB[previousMode];
       this.gainDb = clampGain(previousMode, this.gainDb, this.monitorBoost);
       this.chain?.setGainDb(this.gainDb, MODE_RAMP_MS);
       this.chain?.setHighPass(HIGH_PASS_HZ[previousMode], MODE_RAMP_MS);
@@ -342,6 +357,60 @@ export class AudioEngine {
         'MODE_EC_FAILED',
         '未能重新申请麦克风',
         `回声消除未切换成功（${normalized.title}），已回到${previousMode === 'speaker' ? '外放' : '耳机'}模式，监听未中断。`,
+      );
+    }
+  }
+
+  /**
+   * 外放模式的可选回声消除。默认关闭；开启会带来更小声、更闷、略增延迟。
+   */
+  async setEchoCancellation(enabled: boolean): Promise<void> {
+    if (this.disposed || this.mode !== 'speaker') return;
+    if (this.echoCancellationEnabled === enabled) return;
+
+    const previous = this.echoCancellationEnabled;
+    this.echoCancellationEnabled = enabled;
+    this.emitParams();
+
+    if (!this.capture || !this.chain || this.state !== 'running') {
+      this.emitDiagnostics();
+      return;
+    }
+
+    const requestId = ++this.token;
+    try {
+      const result = await this.platform.openCapture({
+        deviceId: this.lastDeviceId,
+        echoCancellation: enabled,
+        monitorMode: this.mode,
+      });
+      if (
+        this.disposed ||
+        requestId !== this.token ||
+        this.mode !== 'speaker' ||
+        this.echoCancellationEnabled !== enabled
+      ) {
+        this.platform.closeCapture(result.handle);
+        return;
+      }
+      const previousCapture = this.capture;
+      this.capture = result.handle;
+      this.settings = result.settings;
+      this.echoCancellationRequested = enabled;
+      this.chain.replaceCapture(result.handle);
+      this.bindCapture();
+      this.platform.closeCapture(previousCapture);
+      this.emitDiagnostics();
+    } catch (error) {
+      if (this.disposed || requestId !== this.token) return;
+      const normalized = normalizeError(error);
+      this.echoCancellationEnabled = previous;
+      this.emitParams();
+      this.emitDiagnostics();
+      this.notice(
+        'MODE_EC_FAILED',
+        '回声消除切换失败',
+        `未能按新设置重新申请麦克风（${normalized.title}），已恢复原来的采集设置，监听未中断。`,
       );
     }
   }
@@ -473,8 +542,9 @@ export class AudioEngine {
     this.recovering = true;
     const token = ++this.token;
     try {
+      const wantEchoCancellation = this.mode === 'speaker' && this.echoCancellationEnabled;
       const result = await this.platform.openCapture({
-        echoCancellation: this.mode === 'speaker',
+        echoCancellation: wantEchoCancellation,
         monitorMode: this.mode,
       });
       if (token !== this.token || this.disposed) {
@@ -485,7 +555,7 @@ export class AudioEngine {
       this.capture = result.handle;
       this.settings = result.settings;
       this.lastDeviceId = undefined;
-      this.echoCancellationRequested = this.mode === 'speaker';
+      this.echoCancellationRequested = wantEchoCancellation;
       this.chain?.replaceCapture(result.handle);
       this.bindCapture();
       if (previous) this.platform.closeCapture(previous);
@@ -539,19 +609,13 @@ export class AudioEngine {
     const now = Date.now();
     const guarded = this.guard.update(input.peakDb, output.peakDb, now);
 
-    if (guarded.cut) {
-      const next = clampGain(this.mode, this.gainDb - guarded.cutDb, this.monitorBoost);
-      if (next < this.gainDb) {
-        const cut = this.gainDb - next;
-        this.gainDb = next;
-        chain.setGainDb(next, 200);
-        this.emitParams();
-        this.notice(
-          'FEEDBACK_GUARD',
-          this.monitorBoost ? '增强档检测到持续高电平' : '检测到持续高电平',
-          `可能正在啸叫，已自动回调 ${cut.toFixed(1)} dB。请降低音量、拉大麦克风与扬声器距离，或改用耳机。`,
-        );
-      }
+    // Gate 1：守卫只提示，不再自动扣增益；峰值保护交给限幅器
+    if (guarded.triggered) {
+      this.notice(
+        'FEEDBACK_GUARD',
+        this.monitorBoost ? '增强档检测到持续高电平' : '检测到持续高电平',
+        `可能正在啸叫。请立即降低主增益、拉大麦克风与扬声器距离，或改用耳机。软件不会自动降低增益，限幅器仅在 ${LIMITER_THRESHOLD_DB.toFixed(1)} dBFS 兜底。`,
+      );
     }
 
     const frame: MeterFrame = {
@@ -570,10 +634,16 @@ export class AudioEngine {
     const context = this.platform.contextInfo();
     const baseLatencyMs = context.baseLatencyMs;
     const outputLatencyMs = context.outputLatencyMs;
-    const estimatedLatencyMs =
+    const renderLatencyMs =
       baseLatencyMs === null && outputLatencyMs === null
         ? null
         : Math.round(((baseLatencyMs ?? 0) + (outputLatencyMs ?? 0)) * 10) / 10;
+    const estimatedLatencyMs =
+      renderLatencyMs === null
+        ? null
+        : Math.round(
+            (renderLatencyMs + (CAPTURE_LATENCY_MIN_MS + CAPTURE_LATENCY_MAX_MS) / 2) * 10,
+          ) / 10;
 
     const bluetoothSuspected = this.outputHints.some((hint) => hint.suspectedBluetooth);
     const latencyRisk =
@@ -588,9 +658,13 @@ export class AudioEngine {
       sampleRate: context.sampleRate || this.settings?.sampleRate || null,
       baseLatencyMs,
       outputLatencyMs,
+      renderLatencyMs,
+      captureLatencyMinMs: CAPTURE_LATENCY_MIN_MS,
+      captureLatencyMaxMs: CAPTURE_LATENCY_MAX_MS,
       estimatedLatencyMs,
       capture: this.settings,
       contextState: context.state,
+      echoCancellation: this.echoCancellationEnabled,
       bluetoothSuspected,
       latencyRisk,
       gainDb: this.gainDb,
@@ -609,6 +683,7 @@ export class AudioEngine {
     const params: ParamsSnapshot = {
       mode: this.mode,
       monitorBoost: this.monitorBoost,
+      echoCancellation: this.echoCancellationEnabled,
       gainDb: this.gainDb,
       maxGainDb: maxGainDb(this.mode, this.monitorBoost),
       minGainDb: GAIN_MIN_DB,

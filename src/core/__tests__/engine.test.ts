@@ -139,25 +139,27 @@ describe('增益与反馈守卫', () => {
 
     await engine.setMonitorMode('speaker');
     expect(notices.map((notice) => notice.code)).toContain('MODE_SPEAKER');
-    expect(engine.getDiagnostics().maxGainDb).toBe(-2);
+    expect(engine.getDiagnostics().maxGainDb).toBe(18);
+    expect(engine.getDiagnostics().highPassHz).toBe(80);
 
     engine.setGain(99);
-    expect(engine.getDiagnostics().gainDb).toBe(-2);
+    expect(engine.getDiagnostics().gainDb).toBe(18);
   });
 
-  it('持续高电平触发反馈守卫并自动回调 3 dB', async () => {
+  it('持续高电平只提示，不自动扣增益', async () => {
     vi.useFakeTimers();
     const { engine, platform, notices, meters } = setup();
     platform.analyseResult = { rmsDb: -3, peakDb: -2 };
 
     await engine.start();
+    const before = engine.getDiagnostics().gainDb;
     for (let index = 0; index < 40; index += 1) {
       vi.advanceTimersByTime(33);
       platform.tick();
     }
 
     expect(meters.at(-1)?.feedbackRisk).toBe(true);
-    expect(engine.getDiagnostics().gainDb).toBe(-9);
+    expect(engine.getDiagnostics().gainDb).toBe(before);
     expect(notices.map((notice) => notice.code)).toContain('FEEDBACK_GUARD');
   });
 
@@ -290,29 +292,30 @@ describe('外放增强', () => {
     expect(engine.getDiagnostics().maxGainDb).toBe(6);
   });
 
-  it('增强开关切换上限 0 / −2 dB，并把当前增益夹紧', async () => {
+  it('增强开关切换上限 +18 / +24 dB，并把当前增益夹紧', async () => {
     const { engine, notices, params } = setup();
     await engine.start();
     await engine.setMonitorMode('speaker');
-    expect(engine.getDiagnostics().maxGainDb).toBe(-2);
+    expect(engine.getDiagnostics().maxGainDb).toBe(18);
+    expect(engine.getDiagnostics().gainDb).toBe(0);
 
     engine.setMonitorBoost(true);
     expect(engine.getDiagnostics().monitorBoost).toBe(true);
-    expect(engine.getDiagnostics().maxGainDb).toBe(0);
-    expect(params.at(-1)).toMatchObject({ monitorBoost: true, maxGainDb: 0 });
+    expect(engine.getDiagnostics().maxGainDb).toBe(24);
+    expect(params.at(-1)).toMatchObject({ monitorBoost: true, maxGainDb: 24 });
 
     engine.setGain(99);
-    expect(engine.getDiagnostics().gainDb).toBe(0);
+    expect(engine.getDiagnostics().gainDb).toBe(24);
     expect(notices.map((notice) => notice.code)).toContain('MONITOR_BOOST_ON');
 
     engine.setMonitorBoost(false);
     expect(engine.getDiagnostics().monitorBoost).toBe(false);
-    expect(engine.getDiagnostics().maxGainDb).toBe(-2);
-    expect(engine.getDiagnostics().gainDb).toBe(-2);
+    expect(engine.getDiagnostics().maxGainDb).toBe(18);
+    expect(engine.getDiagnostics().gainDb).toBe(18);
     expect(notices.map((notice) => notice.code)).toContain('MONITOR_BOOST_OFF');
   });
 
-  it('普通档对 −5 dBFS 持续电平不告警，增强档 0.66 s 内即判定并回调 4 dB', async () => {
+  it('普通档对 −5 dBFS 持续电平不告警，增强档更早提示但不改增益', async () => {
     vi.useFakeTimers();
     const normal = setup();
     normal.platform.analyseResult = { rmsDb: -8, peakDb: -5 };
@@ -323,7 +326,7 @@ describe('外放增强', () => {
       normal.platform.tick();
     }
     expect(normal.meters.at(-1)?.feedbackRisk).toBe(false);
-    expect(normal.engine.getDiagnostics().gainDb).toBe(-6);
+    expect(normal.engine.getDiagnostics().gainDb).toBe(0);
     expect(normal.notices.map((notice) => notice.code)).not.toContain('FEEDBACK_GUARD');
 
     const boost = setup();
@@ -336,9 +339,9 @@ describe('外放增强', () => {
       boost.platform.tick();
     }
     expect(boost.meters.at(-1)?.feedbackRisk).toBe(true);
-    expect(boost.engine.getDiagnostics().gainDb).toBe(-10);
+    expect(boost.engine.getDiagnostics().gainDb).toBe(0);
     const guardNotice = boost.notices.find((notice) => notice.code === 'FEEDBACK_GUARD');
-    expect(guardNotice?.detail).toContain('4.0 dB');
+    expect(guardNotice?.detail).toContain('不会自动降低增益');
   });
 
   it('切回耳机时自动关闭增强并恢复上限', async () => {
@@ -357,10 +360,61 @@ describe('外放增强', () => {
   });
 });
 
+describe('Gate 1 参数', () => {
+  it('外放默认 0 dB、上限 +18 dB，切外放不会自动开启 EC', async () => {
+    const { engine, platform } = setup();
+    await engine.start();
+    expect(platform.openCaptureCalls[0].echoCancellation).toBe(false);
+
+    await engine.setMonitorMode('speaker');
+
+    expect(engine.getDiagnostics().gainDb).toBe(0);
+    expect(engine.getDiagnostics().maxGainDb).toBe(18);
+    expect(engine.getDiagnostics().highPassHz).toBe(80);
+    expect(engine.getDiagnostics().echoCancellation).toBe(false);
+    expect(platform.openCaptureCalls).toHaveLength(1);
+  });
+
+  it('EC 可按需开启和关闭，并回读实际采集约束', async () => {
+    const { engine, platform } = setup();
+    await engine.start();
+    await engine.setMonitorMode('speaker');
+
+    await engine.setEchoCancellation(true);
+    expect(platform.openCaptureCalls).toHaveLength(2);
+    expect(platform.openCaptureCalls.at(-1)?.echoCancellation).toBe(true);
+    expect(engine.getDiagnostics().echoCancellation).toBe(true);
+    expect(engine.getDiagnostics().capture?.echoCancellation).toBe(true);
+
+    await engine.setEchoCancellation(false);
+    expect(platform.openCaptureCalls).toHaveLength(3);
+    expect(platform.openCaptureCalls.at(-1)?.echoCancellation).toBe(false);
+    expect(engine.getDiagnostics().capture?.echoCancellation).toBe(false);
+  });
+
+  it('延迟诊断分列渲染估算与采集常量区间', () => {
+    const { engine } = setup();
+    const diag = engine.getDiagnostics();
+
+    expect(diag.renderLatencyMs).toBe(40);
+    expect(diag.captureLatencyMinMs).toBe(30);
+    expect(diag.captureLatencyMaxMs).toBe(45);
+    expect(diag.estimatedLatencyMs).toBe(77.5);
+  });
+
+  it('空闲时切到外放也应用 0 dB 默认值', async () => {
+    const { engine } = setup();
+    await engine.setMonitorMode('speaker');
+    expect(engine.getDiagnostics().gainDb).toBe(0);
+    expect(engine.getDiagnostics().highPassHz).toBe(80);
+  });
+});
+
 describe('模式切换与通知码', () => {
-  it('切外放重新申请失败时回滚模式并发出 MODE_EC_FAILED', async () => {
+  it('开启 EC 重新申请失败时恢复原设置并发出 MODE_EC_FAILED', async () => {
     const { engine, platform, notices } = setup();
     await engine.start();
+    await engine.setMonitorMode('speaker');
 
     platform.openCaptureImpl = async () => {
       const error = new Error('permission denied');
@@ -368,9 +422,10 @@ describe('模式切换与通知码', () => {
       throw error;
     };
 
-    await engine.setMonitorMode('speaker');
+    await engine.setEchoCancellation(true);
 
-    expect(engine.getDiagnostics().mode).toBe('headphone');
+    expect(engine.getDiagnostics().mode).toBe('speaker');
+    expect(engine.getDiagnostics().echoCancellation).toBe(false);
     expect(engine.getDiagnostics().state).toBe('running');
     expect(notices.map((notice) => notice.code)).toContain('MODE_EC_FAILED');
   });

@@ -71,6 +71,7 @@ export function mountApp(engine: AudioEngine): void {
   const gainSlider = $<HTMLInputElement>('gainSlider');
   const gainValue = $('gainValue');
   const gainLimit = $('gainLimit');
+  const gainRisk = $('gainRisk');
   const modeNote = $('modeNote');
   const modeInputs = Array.from(
     document.querySelectorAll<HTMLInputElement>('input[name="monitorMode"]'),
@@ -78,6 +79,8 @@ export function mountApp(engine: AudioEngine): void {
   const boostBlock = $('boostBlock');
   const boostToggle = $<HTMLInputElement>('boostToggle');
   const boostWarn = $('boostWarn');
+  const ecBlock = $('ecBlock');
+  const ecToggle = $<HTMLInputElement>('ecToggle');
   const boostDialog = $<HTMLDialogElement>('boostDialog');
   const boostConfirmBtn = $<HTMLButtonElement>('boostConfirmBtn');
   const boostCancelBtn = $<HTMLButtonElement>('boostCancelBtn');
@@ -112,6 +115,8 @@ export function mountApp(engine: AudioEngine): void {
   const diagCaptureRate = $('diagCaptureRate');
   const diagBaseLatency = $('diagBaseLatency');
   const diagOutputLatency = $('diagOutputLatency');
+  const diagRenderLatency = $('diagRenderLatency');
+  const diagCaptureLatency = $('diagCaptureLatency');
   const diagEstLatency = $('diagEstLatency');
   const diagContextState = $('diagContextState');
   const diagEC = $('diagEC');
@@ -163,16 +168,20 @@ export function mountApp(engine: AudioEngine): void {
     gainSlider.value = String(params.gainDb);
     gainValue.textContent = `${formatDb(params.gainDb)} dB`;
     gainLimit.textContent = `安全上限 ${formatDb(max)} dB`;
+    gainRisk.hidden = params.gainDb <= 0;
+    gainValue.classList.toggle('is-risk', params.gainDb > 0);
     modeBadge.textContent = params.mode === 'speaker' ? '外放模式' : '耳机优先';
     modeNote.textContent =
       params.mode === 'speaker'
         ? params.monitorBoost
-          ? '外放增强已开启：上限 0 dB，请降低系统音量并拉开距离；出现啸叫立即关闭。'
-          : '外放模式请求开启 echoCancellation 抑制回授，音色会变；请保持 1.5 m 以上距离。'
+          ? '外放增强已开启：上限 +24 dB，请降低系统音量并拉开距离；出现啸叫立即关闭。'
+          : '外放默认关闭 EC（音色更接近原声），上限 +18 dB；回声明显时可在下方手动开启 EC。'
         : '耳机模式切断了声学闭环，是首版最安全的用法。';
     boostBlock.hidden = params.mode !== 'speaker';
     boostToggle.checked = params.monitorBoost;
     boostWarn.hidden = !params.monitorBoost;
+    ecBlock.hidden = params.mode !== 'speaker';
+    ecToggle.checked = params.echoCancellation;
     const percent = ((params.gainDb - params.minGainDb) / (max - params.minGainDb)) * 100;
     gainSlider.style.setProperty('--fill', `${Math.min(100, Math.max(0, percent))}%`);
     for (const input of modeInputs) {
@@ -191,7 +200,14 @@ export function mountApp(engine: AudioEngine): void {
           ? '—'
           : '浏览器未提供'
         : formatMs(diag.outputLatencyMs);
-    diagEstLatency.textContent = formatMs(diag.estimatedLatencyMs);
+    diagEstLatency.textContent =
+      diag.renderLatencyMs === null
+        ? '—'
+        : `${formatMs(diag.renderLatencyMs + diag.captureLatencyMinMs)}–${formatMs(
+            diag.renderLatencyMs + diag.captureLatencyMaxMs,
+          )}（未含实测）`;
+    diagRenderLatency.textContent = formatMs(diag.renderLatencyMs);
+    diagCaptureLatency.textContent = `${diag.captureLatencyMinMs}–${diag.captureLatencyMaxMs} ms（常量）`;
     diagContextState.textContent = contextLabel(diag.contextState);
     diagEC.textContent = formatBool(capture?.echoCancellation);
     diagNS.textContent = formatBool(capture?.noiseSuppression);
@@ -251,16 +267,19 @@ export function mountApp(engine: AudioEngine): void {
       const ec = capture?.echoCancellation;
       if (diag.monitorBoost) {
         bannerSpeakerText.textContent =
-          '外放增强已开启（上限 0 dB），啸叫风险显著升高。请把系统音量降到 50% 以下、让扬声器与麦克风保持 1.5 m 以上；出现啸叫立即关闭增强或改用耳机。';
+          '外放增强已开启（上限 +24 dB），啸叫风险显著升高。请把系统音量降到 50% 以下、让扬声器与麦克风保持 1.5 m 以上；出现啸叫立即关闭增强或改用耳机。';
+      } else if (diag.echoCancellation && ec === false) {
+        bannerSpeakerText.textContent =
+          '已请求开启回声消除，但设备未接受（实际仍关闭）。请保持 1.5 m 以上距离，或改用耳机。';
       } else if (ec === true) {
         bannerSpeakerText.textContent =
-          '回声消除已实际开启（音色会变化，可能发闷）。请让麦克风与扬声器保持 1.5 m 以上，仍建议戴耳机。';
+          '回声消除已开启（会压低声量、音色发闷并略增延迟）。请让麦克风与扬声器保持 1.5 m 以上，仍建议戴耳机。';
       } else if (ec === false) {
         bannerSpeakerText.textContent =
-          '设备未接受回声消除，外放极易啸叫。请立即降低增益、拉大距离，或改用耳机。';
+          '外放默认关闭回声消除，声音更接近原声，但更容易啸叫。请保持 1.5 m 以上距离；回声明显时可手动开启 EC。';
       } else {
         bannerSpeakerText.textContent =
-          '开始监听后将请求开启回声消除，音色会变化。请让麦克风与扬声器保持 1.5 m 以上。';
+          '外放默认关闭 EC，上限 +18 dB。请让麦克风与扬声器保持 1.5 m 以上，仍建议戴耳机。';
       }
     }
   }
@@ -331,6 +350,7 @@ export function mountApp(engine: AudioEngine): void {
   renderParams({
     mode: initial.mode,
     monitorBoost: initial.monitorBoost,
+    echoCancellation: initial.echoCancellation,
     gainDb: initial.gainDb,
     maxGainDb: initial.maxGainDb,
     minGainDb: -40,
@@ -385,6 +405,10 @@ export function mountApp(engine: AudioEngine): void {
 
   boostCancelBtn.addEventListener('click', () => {
     boostDialog.close();
+  });
+
+  ecToggle.addEventListener('change', () => {
+    void engine.setEchoCancellation(ecToggle.checked);
   });
 
   engine.on('state', ({ state }) => renderState(state));

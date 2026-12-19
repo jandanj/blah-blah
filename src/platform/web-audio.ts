@@ -9,6 +9,7 @@ import type {
   OutputHint,
   Platform,
 } from '../core/types';
+import { LIMITER_ATTACK_S, LIMITER_RATIO } from '../core/params';
 import { linearToDb } from '../core/params';
 
 interface CaptureRecord {
@@ -243,8 +244,8 @@ export class WebAudioPlatform implements Platform {
     const limiter = this.requireContext().createDynamicsCompressor();
     limiter.threshold.value = thresholdDb;
     limiter.knee.value = 0;
-    limiter.ratio.value = 20;
-    limiter.attack.value = 0.003;
+    limiter.ratio.value = LIMITER_RATIO;
+    limiter.attack.value = LIMITER_ATTACK_S;
     limiter.release.value = 0.25;
     return toHandle(limiter);
   }

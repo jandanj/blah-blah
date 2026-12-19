@@ -763,6 +763,26 @@ h2 {
   color: #ffb4a8;
 }
 
+.ec-block {
+  border-color: var(--line-strong);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.ec-block .switch-title {
+  color: var(--text);
+}
+
+.gain-risk {
+  margin: 8px 0 0;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: #ffb4a8;
+}
+
+.readout.is-risk {
+  color: #ffb4a8;
+}
+
 /* ── 增强确认弹窗 ───────────────────────────────────── */
 
 .confirm-dialog {

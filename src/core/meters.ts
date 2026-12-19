@@ -7,17 +7,12 @@ export interface GuardProfile {
   holdMs: number;
   /** 电平回落后多久解除风险 */
   clearMs: number;
-  /** 两次自动回调之间的冷却 */
-  cooldownMs: number;
-  /** 单次会话最多自动回调次数 */
-  maxCuts: number;
-  /** 单次自动回调的增益量 */
-  cutDb: number;
 }
 
 /**
- * 普通档：0.9 s 持续高电平后标记风险，回调 3 dB。
- * 增强档：阈值更低、0.45 s 即判定，回调 4 dB 且冷却更短，用于更快压住啸叫。
+ * 普通档：0.9 s 持续高电平后提示风险。
+ * 增强档：阈值更低、0.45 s 即提示，用于更早暴露啸叫风险。
+ * Gate 1 起守卫只提示，不再自动扣增益。
  */
 export const GUARD_PROFILES: Record<'normal' | 'boost', GuardProfile> = {
   normal: {
@@ -25,40 +20,30 @@ export const GUARD_PROFILES: Record<'normal' | 'boost', GuardProfile> = {
     outputPeakDb: -1,
     holdMs: 900,
     clearMs: 1500,
-    cooldownMs: 5000,
-    maxCuts: 3,
-    cutDb: 3,
   },
   boost: {
     inputPeakDb: -7,
     outputPeakDb: -4,
     holdMs: 450,
     clearMs: 1000,
-    cooldownMs: 3000,
-    maxCuts: 6,
-    cutDb: 4,
   },
 };
 
 export interface GuardResult {
   /** 是否处于「可能啸叫」的持续高电平状态 */
   risk: boolean;
-  /** 本帧是否建议自动回调增益 */
-  cut: boolean;
-  /** 建议回调的增益量，未触发回调时为 0 */
-  cutDb: number;
+  /** 本帧是否刚进入风险状态（用于只提示一次） */
+  triggered: boolean;
 }
 
 /**
- * 啸叫风险守卫：软件无法消除声学闭环，
- * 这里只在输入/输出持续贴近满刻度时给出风险标记并触发一次小幅回调。
+ * 啸叫风险守卫：只检测并提示，不再修改增益。
+ * 真正的峰值保护交给限幅器与用户操作。
  */
 export class FeedbackGuard {
   private profile: GuardProfile = GUARD_PROFILES.normal;
   private hotSince: number | null = null;
   private coolSince: number | null = null;
-  private lastCutAt = -Infinity;
-  private cuts = 0;
   private risk = false;
 
   configure(profile: GuardProfile): void {
@@ -66,12 +51,11 @@ export class FeedbackGuard {
     this.profile = profile;
     this.hotSince = null;
     this.coolSince = null;
-    this.lastCutAt = -Infinity;
-    this.cuts = 0;
     this.risk = false;
   }
 
   update(inputPeakDb: number, outputPeakDb: number, now: number): GuardResult {
+    const wasRisk = this.risk;
     const { inputPeakDb: inputThreshold, outputPeakDb: outputThreshold } = this.profile;
     const hot = inputPeakDb >= inputThreshold || outputPeakDb >= outputThreshold;
 
@@ -85,24 +69,12 @@ export class FeedbackGuard {
       if (this.risk && now - this.coolSince >= this.profile.clearMs) this.risk = false;
     }
 
-    let cut = false;
-    if (
-      this.risk &&
-      this.cuts < this.profile.maxCuts &&
-      now - this.lastCutAt >= this.profile.cooldownMs
-    ) {
-      cut = true;
-      this.lastCutAt = now;
-      this.cuts += 1;
-    }
-    return { risk: this.risk, cut, cutDb: cut ? this.profile.cutDb : 0 };
+    return { risk: this.risk, triggered: this.risk && !wasRisk };
   }
 
   reset(): void {
     this.hotSince = null;
     this.coolSince = null;
-    this.lastCutAt = -Infinity;
-    this.cuts = 0;
     this.risk = false;
   }
 }

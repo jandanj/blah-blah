@@ -1,31 +1,39 @@
 import type { MonitorMode } from './types';
 
-/** 主增益安全上限：外放模式比耳机模式低 8 dB */
+/** 主增益安全上限：耳机保守；外放恢复"可放大"语义，由限幅与提示兜底 */
 export const GAIN_MIN_DB = -40;
 export const GAIN_MAX_DB: Record<MonitorMode, number> = {
   headphone: 6,
-  speaker: -2,
+  speaker: 18,
 };
 
-/** 外放增强档把上限放宽到 0 dB，啸叫风险显著升高 */
-export const SPEAKER_BOOST_MAX_DB = 0;
+/** 外放增强档上限 +24 dB，啸叫风险显著升高 */
+export const SPEAKER_BOOST_MAX_DB = 24;
 
 export function maxGainDb(mode: MonitorMode, boost = false): number {
   return mode === 'speaker' && boost ? SPEAKER_BOOST_MAX_DB : GAIN_MAX_DB[mode];
 }
+
+/** 外放默认 0 dB，不预衰减；用户手动调整后按用户值保留 */
 export const GAIN_DEFAULT_DB: Record<MonitorMode, number> = {
   headphone: -6,
-  speaker: -12,
+  speaker: 0,
 };
 
-/** 高通截止频率：外放模式抬高，压掉最容易自激的低频 */
+/** 高通截止频率：外放保留男声基频，整体下移到 80 Hz */
 export const HIGH_PASS_HZ: Record<MonitorMode, number> = {
   headphone: 100,
-  speaker: 120,
+  speaker: 80,
 };
 
-/** 限幅器：阈值 -6 dBFS、20:1、3 ms 起音 */
-export const LIMITER_THRESHOLD_DB = -6;
+/** 限幅器：阈值 −1 dBFS、12:1、1 ms 起音，释放 5 dB 天花板 */
+export const LIMITER_THRESHOLD_DB = -1;
+export const LIMITER_RATIO = 12;
+export const LIMITER_ATTACK_S = 0.001;
+
+/** 采集侧固定附加延迟估算（MediaStream 桥接 + 帧对齐），只能给区间 */
+export const CAPTURE_LATENCY_MIN_MS = 30;
+export const CAPTURE_LATENCY_MAX_MS = 45;
 
 export const GAIN_RAMP_MS = 50;
 export const MODE_RAMP_MS = 120;

@@ -81,9 +81,16 @@ export interface Diagnostics {
   sampleRate: number | null;
   baseLatencyMs: number | null;
   outputLatencyMs: number | null;
+  /** 渲染侧估算：baseLatency + outputLatency */
+  renderLatencyMs: number | null;
+  /** 采集侧固定附加延迟估算区间（常量，未实测） */
+  captureLatencyMinMs: number;
+  captureLatencyMaxMs: number;
+  /** 端到端估算中值，未含实测 */
   estimatedLatencyMs: number | null;
   capture: CaptureSettings | null;
   contextState: ContextState;
+  echoCancellation: boolean;
   bluetoothSuspected: boolean;
   latencyRisk: boolean;
   gainDb: number;
@@ -95,6 +102,7 @@ export interface Diagnostics {
 export interface ParamsSnapshot {
   mode: MonitorMode;
   monitorBoost: boolean;
+  echoCancellation: boolean;
   gainDb: number;
   maxGainDb: number;
   minGainDb: number;
