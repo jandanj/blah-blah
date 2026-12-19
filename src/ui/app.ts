@@ -1244,6 +1244,8 @@ export function mountApp(engine: AudioEngine): void {
 
   engine.on('notice', (notice) => {
     noticeSeq += 1;
+    // 这两类已经有常驻风险条/姿势卡说明，不再叠一条 toast 遮挡控件
+    if (notice.code === 'MODE_SPEAKER' || notice.code === 'MONITOR_BOOST_ON') return;
     showToast(notice.title, notice.detail);
   });
 
