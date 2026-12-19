@@ -6,6 +6,7 @@ import {
   CAPTURE_LATENCY_MIN_MS,
   clampGain,
   GAIN_DEFAULT_DB,
+  GAIN_DRIFT_WINDOW_MS,
   GAIN_MIN_DB,
   GAIN_RAMP_MS,
   HIGH_PASS_HZ,
@@ -60,7 +61,6 @@ export class AudioEngine {
   private settings: CaptureSettings | null = null;
   private outputHints: OutputHint[] = [];
   private lastDeviceId: string | undefined;
-  private echoCancellationRequested = false;
   private echoCancellationEnabled = false;
   private gainAdjusted = false;
 
@@ -74,8 +74,10 @@ export class AudioEngine {
   private disposed = false;
   private recovering = false;
   private lastGainNoticeAt = 0;
-  /** 用户最后一次显式设定的增益，用于计算「非用户操作」引起的漂移 */
-  private gainUserRefDb: number | null = null;
+  /** 增益漂移窗口起点；用户改增益或重新开始时重置 */
+  private gainWindowStart = 0;
+  /** 最近 5 分钟窗口内的增益采样，用于计算非用户操作引起的漂移 */
+  private gainWindow: Array<{ at: number; db: number }> = [];
   /** 增益实现度滑动平均（输出 − 输入 − 设定） */
   private gainAccuracyEma: number | null = null;
   private outputSignature = '';
@@ -124,7 +126,7 @@ export class AudioEngine {
       if (token !== this.token) return;
 
       if (!this.gainAdjusted) this.gainDb = GAIN_DEFAULT_DB[this.mode];
-      this.gainUserRefDb = this.gainDb;
+      this.resetGainWindow();
       this.gainAccuracyEma = null;
       this.emitParams();
       const wantEchoCancellation = this.mode === 'speaker' && this.echoCancellationEnabled;
@@ -140,7 +142,6 @@ export class AudioEngine {
 
       this.capture = result.handle;
       this.settings = result.settings;
-      this.echoCancellationRequested = wantEchoCancellation;
       this.lastDeviceId = deviceId;
 
       this.chain = new AudioChain(
@@ -185,9 +186,9 @@ export class AudioEngine {
       this.monitorBoost = false;
       this.applyGuardProfile();
       this.gainDb = clampGain(this.mode, this.gainDb, false);
-      this.gainUserRefDb = this.gainDb;
       this.emitParams();
     }
+    this.resetGainWindow();
     if (this.state !== 'idle') this.setState('idle');
     try {
       await this.platform.suspendContext();
@@ -218,6 +219,7 @@ export class AudioEngine {
     if (this.state === 'suspended') {
       this.setState('running');
       this.startMeterLoop();
+      this.resetGainWindow();
       // F-5.1-04：从挂起恢复后增强档必须自动关闭，需用户重新确认才能再开
       if (this.monitorBoost) {
         const before = this.gainDb;
@@ -225,7 +227,7 @@ export class AudioEngine {
         this.applyGuardProfile();
         this.gainDb = clampGain(this.mode, this.gainDb, false);
         if (this.gainDb !== before) this.chain?.setGainDb(this.gainDb, MODE_RAMP_MS);
-        this.gainUserRefDb = this.gainDb;
+        this.resetGainWindow();
         this.emitParams();
         this.emitDiagnostics();
         this.notice(
@@ -261,11 +263,11 @@ export class AudioEngine {
       }
     }
     if (clamped === this.gainDb) {
-      this.gainUserRefDb = clamped;
+      this.resetGainWindow();
       return;
     }
     this.gainDb = clamped;
-    this.gainUserRefDb = clamped;
+    this.resetGainWindow();
     this.chain?.setGainDb(clamped, rampMs);
     this.emitParams();
   }
@@ -283,7 +285,7 @@ export class AudioEngine {
     this.applyGuardProfile();
     const before = this.gainDb;
     this.gainDb = clampGain(this.mode, this.gainDb, this.monitorBoost);
-    this.gainUserRefDb = this.gainDb;
+    this.resetGainWindow();
     if (this.gainDb !== before) this.chain?.setGainDb(this.gainDb, MODE_RAMP_MS);
     this.emitParams();
     this.emitDiagnostics();
@@ -321,7 +323,7 @@ export class AudioEngine {
     if (!this.gainAdjusted) this.gainDb = GAIN_DEFAULT_DB[mode];
     const before = this.gainDb;
     this.gainDb = clampGain(mode, this.gainDb, this.monitorBoost);
-    this.gainUserRefDb = this.gainDb;
+    this.resetGainWindow();
     this.chain?.setGainDb(this.gainDb, MODE_RAMP_MS);
     this.chain?.setHighPass(HIGH_PASS_HZ[mode], MODE_RAMP_MS);
     this.emitParams();
@@ -354,10 +356,6 @@ export class AudioEngine {
     }
 
     const wantEchoCancellation = mode === 'speaker' && this.echoCancellationEnabled;
-    if (this.echoCancellationRequested === wantEchoCancellation) {
-      this.emitDiagnostics();
-      return;
-    }
 
     try {
       const result = await this.platform.openCapture({
@@ -372,7 +370,6 @@ export class AudioEngine {
       const previous = this.capture;
       this.capture = result.handle;
       this.settings = result.settings;
-      this.echoCancellationRequested = wantEchoCancellation;
       this.chain?.replaceCapture(result.handle);
       this.bindCapture();
       this.platform.closeCapture(previous);
@@ -385,7 +382,7 @@ export class AudioEngine {
       this.applyGuardProfile();
       if (!this.gainAdjusted) this.gainDb = GAIN_DEFAULT_DB[previousMode];
       this.gainDb = clampGain(previousMode, this.gainDb, this.monitorBoost);
-      this.gainUserRefDb = this.gainDb;
+      this.resetGainWindow();
       this.chain?.setGainDb(this.gainDb, MODE_RAMP_MS);
       this.chain?.setHighPass(HIGH_PASS_HZ[previousMode], MODE_RAMP_MS);
       this.emitParams();
@@ -433,7 +430,6 @@ export class AudioEngine {
       const previousCapture = this.capture;
       this.capture = result.handle;
       this.settings = result.settings;
-      this.echoCancellationRequested = enabled;
       this.chain.replaceCapture(result.handle);
       this.bindCapture();
       this.platform.closeCapture(previousCapture);
@@ -491,9 +487,9 @@ export class AudioEngine {
     if (this.capture) this.platform.closeCapture(this.capture);
     this.capture = null;
     this.settings = null;
-    this.echoCancellationRequested = false;
     this.guard.reset();
-    this.gainUserRefDb = null;
+    this.gainWindowStart = 0;
+    this.gainWindow = [];
     this.gainAccuracyEma = null;
   }
 
@@ -509,9 +505,9 @@ export class AudioEngine {
     if (this.capture) this.platform.closeCapture(this.capture);
     this.capture = null;
     this.settings = null;
-    this.echoCancellationRequested = false;
     this.guard.reset();
-    this.gainUserRefDb = null;
+    this.gainWindowStart = 0;
+    this.gainWindow = [];
     this.gainAccuracyEma = null;
     if (this.state !== 'error') this.setState('error');
     this.emit('error', normalized);
@@ -574,7 +570,6 @@ export class AudioEngine {
       this.capture = result.handle;
       this.settings = result.settings;
       this.lastDeviceId = undefined;
-      this.echoCancellationRequested = wantEchoCancellation;
       this.chain?.replaceCapture(result.handle);
       this.bindCapture();
       if (previous) this.platform.closeCapture(previous);
@@ -606,8 +601,8 @@ export class AudioEngine {
     const max = maxGainDb(this.mode, this.monitorBoost);
     if (this.state === 'running' && this.gainDb > max) {
       this.gainDb = max;
-      this.gainUserRefDb = max;
       this.chain?.setGainDb(max, MODE_RAMP_MS);
+      this.recordGainSample();
       this.emitParams();
     }
     if (before !== '' && before !== this.outputSignature) {
@@ -704,6 +699,17 @@ export class AudioEngine {
         : Math.round(
             (renderLatencyMs + (CAPTURE_LATENCY_MIN_MS + CAPTURE_LATENCY_MAX_MS) / 2) * 10,
           ) / 10;
+    const estimatedLatencyMinMs =
+      renderLatencyMs === null
+        ? null
+        : Math.round((renderLatencyMs + CAPTURE_LATENCY_MIN_MS) * 10) / 10;
+    const estimatedLatencyMaxMs =
+      renderLatencyMs === null
+        ? null
+        : Math.round((renderLatencyMs + CAPTURE_LATENCY_MAX_MS) * 10) / 10;
+    // 浏览器不提供 outputLatency 时，端到端只能给区间，不能冒充单点估算
+    const latencyDegraded = outputLatencyMs === null && baseLatencyMs !== null;
+    const drift = this.gainDrift();
 
     const bluetoothSuspected = this.outputHints.some((hint) => hint.suspectedBluetooth);
     const latencyRisk =
@@ -722,6 +728,9 @@ export class AudioEngine {
       captureLatencyMinMs: CAPTURE_LATENCY_MIN_MS,
       captureLatencyMaxMs: CAPTURE_LATENCY_MAX_MS,
       estimatedLatencyMs,
+      estimatedLatencyMinMs,
+      estimatedLatencyMaxMs,
+      latencyDegraded,
       capture: this.settings,
       contextState: context.state,
       echoCancellation: this.echoCancellationEnabled,
@@ -731,10 +740,8 @@ export class AudioEngine {
       maxGainDb: maxGainDb(this.mode, this.monitorBoost),
       gainAccuracyDb:
         this.gainAccuracyEma === null ? null : Math.round(this.gainAccuracyEma * 10) / 10,
-      gainDriftDb:
-        this.gainUserRefDb === null
-          ? 0
-          : Math.round((this.gainDb - this.gainUserRefDb) * 10) / 10,
+      gainDriftDb: drift.drift,
+      gainDriftElapsedMs: drift.elapsed,
       limiterEnabled: true,
       highPassHz: HIGH_PASS_HZ[this.mode],
     };
@@ -742,7 +749,42 @@ export class AudioEngine {
 
   private emitDiagnostics(): void {
     if (this.disposed) return;
+    this.recordGainSample();
     this.emit('diagnostics', this.buildDiagnostics());
+  }
+
+  /** 用户改增益 / 模式 / 增强，或重新开始时重置漂移窗口 */
+  private resetGainWindow(): void {
+    const now = Date.now();
+    this.gainWindowStart = now;
+    this.gainWindow = [{ at: now, db: this.gainDb }];
+  }
+
+  private recordGainSample(): void {
+    if (this.state !== 'running' || this.gainWindowStart === 0) return;
+    const now = Date.now();
+    const last = this.gainWindow[this.gainWindow.length - 1];
+    if (!last || now - last.at >= 1000) this.gainWindow.push({ at: now, db: this.gainDb });
+    const cutoff = now - GAIN_DRIFT_WINDOW_MS;
+    while (this.gainWindow.length > 1 && this.gainWindow[0].at < cutoff) this.gainWindow.shift();
+  }
+
+  /** 最近 5 分钟窗口内的增益极差；窗口未满 5 分钟时 drift 为 null */
+  private gainDrift(): { drift: number | null; elapsed: number } {
+    if (this.gainWindowStart === 0) return { drift: null, elapsed: 0 };
+    const elapsed = Math.min(
+      GAIN_DRIFT_WINDOW_MS,
+      Math.max(0, Date.now() - this.gainWindowStart),
+    );
+    if (elapsed < GAIN_DRIFT_WINDOW_MS) return { drift: null, elapsed };
+    let min = Number.POSITIVE_INFINITY;
+    let max = Number.NEGATIVE_INFINITY;
+    for (const sample of this.gainWindow) {
+      min = Math.min(min, sample.db);
+      max = Math.max(max, sample.db);
+    }
+    if (!Number.isFinite(min) || !Number.isFinite(max)) return { drift: null, elapsed };
+    return { drift: Math.round((max - min) * 10) / 10, elapsed };
   }
 
   private emitParams(): void {

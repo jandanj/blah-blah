@@ -16,6 +16,11 @@ const DEFAULT_SETTINGS: CaptureSettings = {
   echoCancellation: false,
   noiseSuppression: false,
   autoGainControl: false,
+  requested: {
+    echoCancellation: false,
+    noiseSuppression: false,
+    autoGainControl: false,
+  },
   deviceLabel: 'Fake Mic',
   degraded: false,
 };
@@ -109,10 +114,20 @@ export class FakePlatform implements Platform {
   async openCapture(request: CaptureRequest): Promise<CaptureResult> {
     this.openCaptureCalls.push(request);
     if (this.openCaptureImpl) return this.openCaptureImpl(request);
-    return this.createCaptureResult({ echoCancellation: request.echoCancellation });
+    return this.createCaptureResult(
+      { echoCancellation: request.echoCancellation },
+      {
+        echoCancellation: request.echoCancellation,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
+    );
   }
 
-  createCaptureResult(overrides: Partial<CaptureSettings> = {}): CaptureResult {
+  createCaptureResult(
+    overrides: Partial<CaptureSettings> = {},
+    requested?: CaptureSettings['requested'],
+  ): CaptureResult {
     const handle = Object.freeze({}) as CaptureHandle;
     this.lastHandle = handle;
     return {
@@ -121,6 +136,11 @@ export class FakePlatform implements Platform {
         ...DEFAULT_SETTINGS,
         degraded: this.degraded,
         ...overrides,
+        requested: requested ?? {
+          echoCancellation: overrides.echoCancellation ?? false,
+          noiseSuppression: false,
+          autoGainControl: false,
+        },
       },
     };
   }

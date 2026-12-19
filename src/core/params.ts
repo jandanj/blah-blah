@@ -58,3 +58,6 @@ export function levelToRatio(db: number): number {
   if (db <= floor) return 0;
   return Math.min(1, (db - floor) / -floor);
 }
+
+/** 增益漂移统计窗口：满 5 分钟才输出漂移值 */
+export const GAIN_DRIFT_WINDOW_MS = 5 * 60 * 1000;

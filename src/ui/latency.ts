@@ -34,6 +34,16 @@ export function formatLatencyBadgeValue(ms: number | null): string {
   return `约 ${Math.round(ms)} ms`;
 }
 
+/** outputLatency 缺失时，徽标降级为区间：`约 48–63 ms` */
+export function formatLatencyBadgeRange(min: number | null, max: number | null): string {
+  if (min === null || max === null || !Number.isFinite(min) || !Number.isFinite(max)) {
+    return '— ms';
+  }
+  const low = Math.round(min);
+  const high = Math.round(max);
+  return low === high ? `约 ${low} ms` : `约 ${low}–${high} ms`;
+}
+
 /** 单行摘要（诊断摘要与弹层共用）：`约 72 ms · 明显双声` / `—` */
 export function formatLatencyEstimate(ms: number | null): string {
   if (ms === null || !Number.isFinite(ms)) return '—';

@@ -52,6 +52,12 @@ export interface CaptureSettings {
   echoCancellation: boolean | null;
   noiseSuppression: boolean | null;
   autoGainControl: boolean | null;
+  /** 本次申请时提交给浏览器的约束，用于和实际值对照 */
+  requested: {
+    echoCancellation: boolean;
+    noiseSuppression: boolean;
+    autoGainControl: boolean;
+  };
   deviceLabel: string;
   /** 浏览器拒绝了严格约束、已自动降级 */
   degraded: boolean;
@@ -88,6 +94,11 @@ export interface Diagnostics {
   captureLatencyMaxMs: number;
   /** 端到端估算中值，未含实测 */
   estimatedLatencyMs: number | null;
+  /** 端到端估算区间（渲染 + 采集常量区间） */
+  estimatedLatencyMinMs: number | null;
+  estimatedLatencyMaxMs: number | null;
+  /** 浏览器不提供 outputLatency 时为 true，展示层需降级为区间 */
+  latencyDegraded: boolean;
   capture: CaptureSettings | null;
   contextState: ContextState;
   echoCancellation: boolean;
@@ -95,10 +106,12 @@ export interface Diagnostics {
   latencyRisk: boolean;
   gainDb: number;
   maxGainDb: number;
-  /** 增益实现度：实测输出 dBFS − 实测输入 dBFS − 设定增益；样本不足时为 null */
+  /** 增益实现度：实测输出峰值 − 实测输入峰值 − 设定增益；样本不足时为 null */
   gainAccuracyDb: number | null;
-  /** 5 分钟增益漂移：当前增益 − 用户最后一次设定值（非用户操作变化） */
-  gainDriftDb: number;
+  /** 最近 5 分钟窗口内的增益漂移（max − min）；窗口未满 5 分钟时为 null */
+  gainDriftDb: number | null;
+  /** 漂移窗口已经累计的时间，达到 5 分钟后才输出 gainDriftDb */
+  gainDriftElapsedMs: number;
   limiterEnabled: boolean;
   highPassHz: number;
 }

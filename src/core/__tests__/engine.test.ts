@@ -403,7 +403,7 @@ describe('外放增强', () => {
 });
 
 describe('增益健康度', () => {
-  it('诊断暴露增益实现度与 5 分钟漂移', async () => {
+  it('5 分钟窗口未满时漂移为 null，满窗口后输出极差', async () => {
     vi.useFakeTimers();
     const { engine, platform } = setup();
     platform.analyseResult = { rmsDb: -30, peakDb: -20 };
@@ -415,9 +415,66 @@ describe('增益健康度', () => {
       platform.tick();
     }
 
+    const early = engine.getDiagnostics();
+    expect(early.gainAccuracyDb).not.toBeNull();
+    expect(early.gainDriftDb).toBeNull();
+    expect(early.gainDriftElapsedMs).toBeGreaterThan(0);
+    expect(early.gainDriftElapsedMs).toBeLessThan(5 * 60 * 1000);
+
+    for (let index = 0; index < 160; index += 1) {
+      vi.advanceTimersByTime(2000);
+      platform.tick();
+    }
+
+    const full = engine.getDiagnostics();
+    expect(full.gainDriftElapsedMs).toBe(5 * 60 * 1000);
+    expect(full.gainDriftDb).toBe(0);
+  });
+
+  it('用户改增益会重置漂移窗口', async () => {
+    vi.useFakeTimers();
+    const { engine, platform } = setup();
+    await engine.start();
+    for (let index = 0; index < 20; index += 1) {
+      vi.advanceTimersByTime(2000);
+      platform.tick();
+    }
+    expect(engine.getDiagnostics().gainDriftElapsedMs).toBeGreaterThan(0);
+
+    engine.setGain(-20);
+    expect(engine.getDiagnostics().gainDriftElapsedMs).toBe(0);
+    expect(engine.getDiagnostics().gainDriftDb).toBeNull();
+  });
+
+  it('诊断同时暴露采集请求值与实际值', async () => {
+    const { engine } = setup();
+    await engine.start();
+    await engine.setMonitorMode('speaker');
+
+    const before = engine.getDiagnostics().capture;
+    expect(before?.requested).toEqual({
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+    });
+
+    await engine.setEchoCancellation(true);
+    const after = engine.getDiagnostics().capture;
+    expect(after?.requested.echoCancellation).toBe(true);
+    expect(after?.echoCancellation).toBe(true);
+  });
+
+  it('outputLatency 缺失时降级为区间', async () => {
+    const { engine, platform } = setup();
+    platform.baseLatencyMs = 10;
+    platform.outputLatencyMs = null;
+
+    await engine.start();
     const diag = engine.getDiagnostics();
-    expect(diag.gainAccuracyDb).not.toBeNull();
-    expect(diag.gainDriftDb).toBe(0);
+    expect(diag.latencyDegraded).toBe(true);
+    expect(diag.outputLatencyMs).toBeNull();
+    expect(diag.estimatedLatencyMinMs).toBe(40);
+    expect(diag.estimatedLatencyMaxMs).toBe(55);
   });
 
   it('设备变化时刷新输出提示并发出 OUTPUT_CHANGED', async () => {
@@ -448,7 +505,23 @@ describe('Gate 1 参数', () => {
     expect(engine.getDiagnostics().maxGainDb).toBe(18);
     expect(engine.getDiagnostics().highPassHz).toBe(80);
     expect(engine.getDiagnostics().echoCancellation).toBe(false);
-    expect(platform.openCaptureCalls).toHaveLength(1);
+    // 姿势变化必须重建采集链路（即使 EC 请求值未变）
+    expect(platform.openCaptureCalls).toHaveLength(2);
+    expect(platform.openCaptureCalls.at(-1)?.monitorMode).toBe('speaker');
+  });
+
+  it('外放切回耳机同样重建采集并关闭 EC 请求', async () => {
+    const { engine, platform } = setup();
+    await engine.start();
+    await engine.setMonitorMode('speaker');
+    await engine.setEchoCancellation(true);
+    const before = platform.openCaptureCalls.length;
+
+    await engine.setMonitorMode('headphone');
+
+    expect(platform.openCaptureCalls).toHaveLength(before + 1);
+    expect(platform.openCaptureCalls.at(-1)?.monitorMode).toBe('headphone');
+    expect(platform.openCaptureCalls.at(-1)?.echoCancellation).toBe(false);
   });
 
   it('EC 可按需开启和关闭，并回读实际采集约束', async () => {
@@ -457,13 +530,13 @@ describe('Gate 1 参数', () => {
     await engine.setMonitorMode('speaker');
 
     await engine.setEchoCancellation(true);
-    expect(platform.openCaptureCalls).toHaveLength(2);
+    expect(platform.openCaptureCalls).toHaveLength(3);
     expect(platform.openCaptureCalls.at(-1)?.echoCancellation).toBe(true);
     expect(engine.getDiagnostics().echoCancellation).toBe(true);
     expect(engine.getDiagnostics().capture?.echoCancellation).toBe(true);
 
     await engine.setEchoCancellation(false);
-    expect(platform.openCaptureCalls).toHaveLength(3);
+    expect(platform.openCaptureCalls).toHaveLength(4);
     expect(platform.openCaptureCalls.at(-1)?.echoCancellation).toBe(false);
     expect(engine.getDiagnostics().capture?.echoCancellation).toBe(false);
   });

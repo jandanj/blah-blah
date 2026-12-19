@@ -195,6 +195,11 @@ export class WebAudioPlatform implements Platform {
       echoCancellation: boolOrNull(settings.echoCancellation),
       noiseSuppression: boolOrNull(settings.noiseSuppression),
       autoGainControl: boolOrNull(settings.autoGainControl),
+      requested: {
+        echoCancellation: request.echoCancellation,
+        noiseSuppression: false,
+        autoGainControl: false,
+      },
       deviceLabel: await this.describeInput(settings.deviceId),
       degraded,
     };

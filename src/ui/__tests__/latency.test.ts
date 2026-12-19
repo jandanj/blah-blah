@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  formatLatencyBadgeRange,
   formatLatencyBadgeValue,
   formatLatencyEstimate,
   formatLatencyRange,
@@ -58,5 +59,12 @@ describe('徽标文案', () => {
   it('无数据时显示占位', () => {
     expect(formatLatencyBadgeValue(null)).toBe('— ms');
     expect(formatLatencyEstimate(null)).toBe('—');
+  });
+
+  it('outputLatency 缺失时徽标降级为区间', () => {
+    expect(formatLatencyBadgeRange(40, 55)).toBe('约 40–55 ms');
+    expect(formatLatencyBadgeRange(40.4, 55.4)).toBe('约 40–55 ms');
+    expect(formatLatencyBadgeRange(50, 50)).toBe('约 50 ms');
+    expect(formatLatencyBadgeRange(null, 55)).toBe('— ms');
   });
 });

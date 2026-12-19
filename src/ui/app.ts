@@ -1,6 +1,7 @@
 import type { AudioEngine } from '../core/engine';
 import { levelToRatio } from '../core/params';
 import {
+  formatLatencyBadgeRange,
   formatLatencyBadgeValue,
   formatLatencyEstimate,
   latencyTier,
@@ -120,6 +121,9 @@ interface RiskItem {
   act?: string;
 }
 
+/** 切换采集链路的最小可见时长，保证「正在切换」不会一闪而过 */
+const SWITCH_VISIBLE_MS = 450;
+
 function $<T extends HTMLElement = HTMLElement>(id: string): T {
   const node = document.getElementById(id);
   if (!node) throw new Error(`missing element #${id}`);
@@ -168,6 +172,12 @@ function clockText(startedAt: number | null): string {
   return `${minutes < 10 ? '0' : ''}${minutes}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
+function formatElapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const minutes = Math.floor(total / 60);
+  return `${minutes < 10 ? '0' : ''}${minutes}:${String(total % 60).padStart(2, '0')}`;
+}
+
 export function mountApp(engine: AudioEngine): void {
   const app = $('app');
   const statusText = $('statusText');
@@ -214,6 +224,7 @@ export function mountApp(engine: AudioEngine): void {
   const errDesc = $('errDesc');
   const errPaths = $('errPaths');
   const errHint = $('errHint');
+  const errFootNote = $('errFootNote');
 
   const pauseVeil = $('pauseVeil');
   const veilResume = $<HTMLButtonElement>('veilResume');
@@ -241,6 +252,8 @@ export function mountApp(engine: AudioEngine): void {
   const boostSheet = $('boostSheet');
   const boostCancel = $<HTMLButtonElement>('boostCancel');
   const boostConfirm = $<HTMLButtonElement>('boostConfirm');
+  const latencySheet = $('latencySheet');
+  const ecMismatch = $('ecMismatch');
   const diagSheet = $('diagSheet');
   const dEst = $('dEst');
   const dRender = $('dRender');
@@ -279,6 +292,7 @@ export function mountApp(engine: AudioEngine): void {
   let feedbackRisk = false;
   let expandedBanners = false;
   let bluetoothDismissed = false;
+  let latencyExplained = false;
   let noticeSeq = 0;
 
   const envBlocked = (): boolean => !diag.secureContext || !diag.supported;
@@ -327,7 +341,13 @@ export function mountApp(engine: AudioEngine): void {
     app.dataset.state = state;
     app.dataset.posture = params.mode;
 
-    statusText.textContent = busyLabel ? busyLabel.replace('…', '') : STATE_LABEL[engineState] ?? '';
+    statusText.textContent = busyLabel
+      ? busyLabel.replace('…', '')
+      : recoveryError
+        ? '恢复失败'
+        : view === 'error'
+          ? '启动失败'
+          : STATE_LABEL[engineState] ?? '';
 
     const parts: string[] = [params.mode === 'speaker' ? '外放' : '耳机优先'];
     if ((engineState === 'running' || busyLabel !== null) && sessionStartedAt !== null) {
@@ -348,17 +368,29 @@ export function mountApp(engine: AudioEngine): void {
     const ms = live ? diag.estimatedLatencyMs : null;
     const tier = latencyTier(ms);
     latencyBtn.dataset.tier = tier.key;
-    latVal.textContent = formatLatencyBadgeValue(ms);
+    const degraded = live && diag.latencyDegraded;
+    latVal.textContent = degraded
+      ? formatLatencyBadgeRange(diag.estimatedLatencyMinMs, diag.estimatedLatencyMaxMs)
+      : formatLatencyBadgeValue(ms);
     latTier.textContent =
-      ms === null ? (engineState === 'error' ? '未启动' : '未开始') : tier.label;
+      ms === null ? (viewName() === 'error' ? '未启动' : '未开始') : tier.label;
+    const degradeNote = degraded ? '（outputLatency 缺失，已降级为区间）' : '';
     latencyBtn.title = ms === null
       ? '端到端延迟估算：开始监听后可用（估算，未含声学传播，非实测）'
-      : `端到端延迟估算 ${formatLatencyEstimate(ms)}；渲染 ${formatMs(diag.renderLatencyMs)} + 采集 ${diag.captureLatencyMinMs}–${diag.captureLatencyMaxMs} ms，未含声学传播，非实测`;
+      : `端到端延迟估算 ${
+          degraded
+            ? `${formatLatencyBadgeRange(diag.estimatedLatencyMinMs, diag.estimatedLatencyMaxMs)} · ${tier.label}`
+            : formatLatencyEstimate(ms)
+        }${degradeNote}；渲染 ${formatMs(diag.renderLatencyMs)} + 采集 ${diag.captureLatencyMinMs}–${diag.captureLatencyMaxMs} ms，未含声学传播，非实测`;
     latencyBtn.setAttribute(
       'aria-label',
       ms === null
         ? '端到端延迟估算：尚未开始监听；点击查看诊断'
-        : `端到端延迟估算 ${formatLatencyEstimate(ms)}；点击查看诊断`,
+        : `端到端延迟估算 ${
+            degraded
+              ? `${formatLatencyBadgeRange(diag.estimatedLatencyMinMs, diag.estimatedLatencyMaxMs)} · ${tier.label}`
+              : formatLatencyEstimate(ms)
+          }；点击查看诊断`,
     );
   }
 
@@ -383,7 +415,7 @@ export function mountApp(engine: AudioEngine): void {
       btnPrimary.dataset.kind = 'stop';
       btnPrimary.innerHTML = '<span class="spinner" aria-hidden="true"></span>正在切换…';
       hintLine.hidden = true;
-    } else if (engineState === 'error' && error) {
+    } else if (error) {
       btnPrimary.dataset.kind = 'start';
       btnPrimary.textContent = error.copy.retry ? '重试' : '刷新页面';
       if (error.copy.retry) {
@@ -427,6 +459,10 @@ export function mountApp(engine: AudioEngine): void {
     for (const input of postureInputs) {
       input.disabled = busyLabel !== null || engineState === 'requesting' || engineState === 'ready';
     }
+
+    // toast 贴着底部控制区上沿，避免增高后的风险行被遮挡
+    const bottomHeight = bottom.hidden ? 0 : bottom.offsetHeight;
+    app.style.setProperty('--bottom-h', `${bottomHeight}px`);
   }
 
   function renderGain(): void {
@@ -452,44 +488,58 @@ export function mountApp(engine: AudioEngine): void {
     gainReadout.dataset.risk = params.gainDb > 0 ? '1' : '0';
 
     const atCap = Math.abs(params.gainDb - max) < 0.01;
-    let tone = '';
-    let text = '';
-    let action = '';
-    let act = '';
-    if (atCap && params.mode === 'speaker' && !params.monitorBoost) {
-      text = `已达安全上限 +${max} dB`;
-      action = '开增强';
-      act = 'boost';
-    } else if (atCap) {
-      text = `已达安全上限 +${max} dB`;
-      if (params.mode !== 'speaker') {
-        action = '换外放';
-        act = 'speaker';
-      }
-    } else if (params.gainDb > 0) {
-      tone = 'danger';
-      text = '已超过 0 dB · 高啸叫风险';
-      action = '回到 0 dB';
-      act = 'zero';
+    const lines: Array<{ tone: 'danger' | 'warn' | ''; text: string; action?: string; act?: string }> = [];
+
+    // 超过 0 dB 的高啸叫风险必须常驻，即使已经推到上限也不能被上限提示顶掉
+    if (params.gainDb > 0) {
+      lines.push({
+        tone: 'danger',
+        text: '已超过 0 dB · 高啸叫风险',
+        action: '回到 0 dB',
+        act: 'zero',
+      });
+    }
+    if (atCap) {
+      const action =
+        params.mode === 'speaker' && !params.monitorBoost
+          ? '开增强'
+          : params.mode !== 'speaker'
+            ? '换外放'
+            : undefined;
+      const act =
+        params.mode === 'speaker' && !params.monitorBoost
+          ? 'boost'
+          : params.mode !== 'speaker'
+            ? 'speaker'
+            : undefined;
+      lines.push({
+        tone: params.gainDb > 0 ? 'warn' : '',
+        text: `已达安全上限 +${max} dB`,
+        action,
+        act,
+      });
     }
 
-    riskLine.hidden = text === '';
-    riskLine.dataset.tone = tone;
+    riskLine.hidden = lines.length === 0;
     riskLine.innerHTML = '';
-    if (text !== '') {
+    for (const line of lines) {
+      const row = document.createElement('div');
+      row.className = 'riskline';
+      row.dataset.tone = line.tone;
       const dot = document.createElement('span');
       dot.className = 'rl-dot';
       dot.setAttribute('aria-hidden', 'true');
       const label = document.createElement('span');
-      label.textContent = text;
-      riskLine.append(dot, label);
-      if (action) {
+      label.textContent = line.text;
+      row.append(dot, label);
+      if (line.action && line.act) {
         const button = document.createElement('button');
         button.type = 'button';
-        button.dataset.act = act;
-        button.textContent = action;
-        riskLine.append(button);
+        button.dataset.act = line.act;
+        button.textContent = line.action;
+        row.append(button);
       }
+      riskLine.append(row);
     }
   }
 
@@ -527,33 +577,54 @@ export function mountApp(engine: AudioEngine): void {
 
     renderLatencyBadge();
 
-    briefLatency.textContent = formatLatencyEstimate(next.estimatedLatencyMs);
+    briefLatency.textContent = next.latencyDegraded
+      ? `${formatLatencyBadgeRange(next.estimatedLatencyMinMs, next.estimatedLatencyMaxMs)} · ${latencyTier(next.estimatedLatencyMs).label}`
+      : formatLatencyEstimate(next.estimatedLatencyMs);
     briefConstraints.textContent = `${formatBool(capture?.echoCancellation)} / ${formatBool(capture?.noiseSuppression)} / ${formatBool(capture?.autoGainControl)}`;
     briefRate.textContent = next.sampleRate
       ? `${Math.round(next.sampleRate / 1000)} kHz · −1 dBFS 12:1`
       : '—';
 
-    dEst.textContent = formatLatencyEstimate(next.estimatedLatencyMs);
+    dEst.textContent = next.latencyDegraded
+      ? `${formatLatencyBadgeRange(next.estimatedLatencyMinMs, next.estimatedLatencyMaxMs)} · ${latencyTier(next.estimatedLatencyMs).label}（outputLatency 缺失，已降级为区间）`
+      : formatLatencyEstimate(next.estimatedLatencyMs);
     dRender.textContent = formatMs(next.renderLatencyMs);
     dCapture.textContent = `${next.captureLatencyMinMs}–${next.captureLatencyMaxMs} ms（常量）`;
     dBase.textContent = formatMs(next.baseLatencyMs);
-    dOutput.textContent =
-      next.outputLatencyMs === null
-        ? next.contextState === 'closed'
-          ? '—'
-          : '浏览器未提供'
-        : formatMs(next.outputLatencyMs);
+    dOutput.textContent = next.outputLatencyMs === null ? '—' : formatMs(next.outputLatencyMs);
 
+    const requested = capture?.requested;
     const ecActual = capture?.echoCancellation ?? null;
-    dEc.textContent =
-      next.echoCancellation && ecActual === false
+    const ecForced = requested ? requested.echoCancellation === false && ecActual === true : false;
+    const ecRejected = requested ? requested.echoCancellation === true && ecActual === false : false;
+    dEc.textContent = ecForced
+      ? '开（浏览器强制，与设置不一致）'
+      : ecRejected
         ? '关（已请求，设备未接受）'
-        : formatBool(ecActual);
-    dNs.textContent = formatBool(capture?.noiseSuppression);
-    const agcForced = capture?.autoGainControl === true;
-    dAgc.textContent = agcForced ? '开（浏览器强制）' : formatBool(capture?.autoGainControl);
+        : `${formatBool(ecActual)}（请求 ${formatBool(requested?.echoCancellation)}）`;
+    setRowAlert(dEc, ecForced || ecRejected);
+
+    const nsForced = requested
+      ? requested.noiseSuppression === false && capture?.noiseSuppression === true
+      : false;
+    dNs.textContent = nsForced
+      ? '开（浏览器强制）'
+      : `${formatBool(capture?.noiseSuppression)}（请求 ${formatBool(requested?.noiseSuppression)}）`;
+    setRowAlert(dNs, nsForced);
+
+    const agcForced = requested
+      ? requested.autoGainControl === false && capture?.autoGainControl === true
+      : capture?.autoGainControl === true;
+    dAgc.textContent = agcForced
+      ? '开（浏览器强制）'
+      : `${formatBool(capture?.autoGainControl)}（请求 ${formatBool(requested?.autoGainControl)}）`;
     dAgcRow.dataset.alert = agcForced ? '1' : '0';
     agcForceTag.hidden = !agcForced;
+
+    ecMismatch.hidden = !(ecForced || ecRejected);
+    ecMismatch.textContent = ecForced
+      ? '实际生效：开（浏览器强制）。开关显示与系统行为不一致，遇到回声请改用有线耳机。'
+      : '实际生效：关（设备未接受 EC 请求）。此时回声可能更明显，请降低增益或改用有线耳机。';
 
     dCh.textContent = capture
       ? `${capture.channelCount ?? '—'} 声道 · ${capture.sampleRate ?? '—'} Hz`
@@ -564,9 +635,26 @@ export function mountApp(engine: AudioEngine): void {
     dCtx.textContent = contextLabel(next.contextState);
 
     dAccuracy.textContent = formatSignedDb(next.gainAccuracyDb);
-    dDrift.textContent = formatSignedDb(next.gainDriftDb);
+    dDrift.textContent =
+      next.gainDriftDb === null
+        ? next.gainDriftElapsedMs > 0
+          ? `采集中 ${formatElapsed(next.gainDriftElapsedMs)} / 05:00`
+          : '—（需连续监听 5 分钟）'
+        : formatSignedDb(next.gainDriftDb);
     setRowAlert(dAccuracy, next.gainAccuracyDb !== null && Math.abs(next.gainAccuracyDb) > 1.5);
-    setRowAlert(dDrift, Math.abs(next.gainDriftDb) > 2);
+    setRowAlert(dDrift, next.gainDriftDb !== null && next.gainDriftDb > 2);
+
+    // D 档（111–200 ms）首次进入时给一次性说明，不重复打扰
+    const tier = latencyTier(next.estimatedLatencyMs);
+    if (
+      next.state === 'running' &&
+      tier.key === 'd' &&
+      !latencyExplained &&
+      activeSheet === null
+    ) {
+      latencyExplained = true;
+      openSheet(latencySheet, '.sheet-actions .btn');
+    }
 
     renderBottom();
     renderStatus();
@@ -619,6 +707,35 @@ export function mountApp(engine: AudioEngine): void {
         body: '检测到持续高电平。请立即降低增益或改用耳机；软件只提示，不会自动降增益。',
         action: '降 6 dB',
         act: 'minus6',
+      });
+    }
+    const tier = live ? latencyTier(diag.estimatedLatencyMs) : latencyTier(null);
+    if (tier.key === 'e') {
+      risks.push({
+        tone: 'danger',
+        icon: '!',
+        title: '延迟过高（E 档）',
+        body: `端到端估算约 ${Math.round(diag.estimatedLatencyMs ?? 0)} ms，不建议外放使用，请改用有线耳机或降低使用预期。`,
+        action: '换耳机',
+        act: 'headphones',
+      });
+    } else if (tier.key === 'd') {
+      risks.push({
+        tone: 'warn',
+        icon: '!',
+        title: '延迟严重（D 档）',
+        body: '双声与拖尾明显。建议放慢语速，能换有线耳机就换。',
+        action: '换耳机',
+        act: 'headphones',
+      });
+    } else if (tier.key === 'c' && params.mode === 'speaker') {
+      risks.push({
+        tone: 'warn',
+        icon: '!',
+        title: '延迟明显（C 档）',
+        body: '外放会同时听到自己的原声与放大声，建议改用有线耳机。',
+        action: '换耳机',
+        act: 'headphones',
       });
     }
     if (live && diag.latencyRisk && !bluetoothDismissed) {
@@ -699,6 +816,9 @@ export function mountApp(engine: AudioEngine): void {
     errTitle.textContent = error.copy.title;
     errDesc.textContent = error.copy.desc;
     errHint.textContent = error.copy.hint;
+    errFootNote.textContent = error.copy.retry
+      ? '本次失败没有采集或播放任何音频，麦克风保持关闭。检查设置后可直接重试，不需要刷新页面。'
+      : '本次失败已停止监听并释放麦克风，不会残留占用。请刷新页面后重新开始监听。';
 
     errPaths.innerHTML = '';
     errPaths.hidden = error.copy.paths.length === 0;
@@ -870,6 +990,7 @@ export function mountApp(engine: AudioEngine): void {
     }
     resumeFailures += 1;
     if (resumeFailures >= 2) {
+      toasts.innerHTML = '';
       recoveryError = {
         code: 'DEVICE_LOST',
         title: '恢复失败',
@@ -900,9 +1021,13 @@ export function mountApp(engine: AudioEngine): void {
     waitTitle.textContent = '正在切换采集设置…';
     waitDesc.textContent = '切换期间会静音约 1 秒，这是重建麦克风采集链路的正常现象。';
     renderAll();
+    const startedAt = Date.now();
     try {
       await engine.setMonitorMode(next);
     } finally {
+      // 即使设备切换很快，也要让「正在切换」可见，避免用户以为点击无效
+      const remain = SWITCH_VISIBLE_MS - (Date.now() - startedAt);
+      if (remain > 0) await new Promise((resolve) => setTimeout(resolve, remain));
       busyLabel = null;
       renderAll();
     }
@@ -926,9 +1051,12 @@ export function mountApp(engine: AudioEngine): void {
     waitTitle.textContent = '正在切换采集设置…';
     waitDesc.textContent = 'EC 属于采集期约束，切换会重建麦克风链路并静音约 1 秒。';
     renderAll();
+    const startedAt = Date.now();
     try {
       await engine.setEchoCancellation(enabled);
     } finally {
+      const remain = SWITCH_VISIBLE_MS - (Date.now() - startedAt);
+      if (remain > 0) await new Promise((resolve) => setTimeout(resolve, remain));
       busyLabel = null;
       renderAll();
     }
@@ -961,6 +1089,11 @@ export function mountApp(engine: AudioEngine): void {
   // ---------- 事件绑定 ----------
   btnPrimary.addEventListener('click', () => {
     if (busyLabel || envBlocked()) return;
+    const error = errorView();
+    if (error && !error.copy.retry) {
+      window.location.reload();
+      return;
+    }
     if (engineState === 'running') {
       void stopListening();
       return;
@@ -969,12 +1102,7 @@ export function mountApp(engine: AudioEngine): void {
       void resumeListening();
       return;
     }
-    if (engineState === 'error') {
-      const error = errorView();
-      if (error && !error.copy.retry) {
-        window.location.reload();
-        return;
-      }
+    if (error) {
       void startListening();
       return;
     }
@@ -1060,6 +1188,9 @@ export function mountApp(engine: AudioEngine): void {
       case 'speaker':
         void changePosture('speaker');
         break;
+      case 'headphones':
+        void changePosture('headphone');
+        break;
       case 'dismissBt':
         bluetoothDismissed = true;
         renderBanners();
@@ -1085,7 +1216,7 @@ export function mountApp(engine: AudioEngine): void {
       feedbackRisk = false;
       bluetoothDismissed = false;
       expandedBanners = false;
-      if (state === 'idle') recoveryError = null;
+      // 恢复失败后的错误出口不能被 stop() 触发的 idle 清掉，只能由用户重试 / 刷新
       renderMeters(null);
     }
     if (previous === 'suspended' && state === 'running') {

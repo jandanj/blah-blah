@@ -55,7 +55,7 @@
               <span class="chip" data-tone="warn"><i></i>不消除啸叫</span>
               <span class="chip"><i></i>有 50–160 ms 延迟</span>
             </div>
-            <p class="hero-caution">长时间高音量可能损伤听力；本产品不替代助听器。</p>
+            <p class="hero-caution">听力保护：常见听力学建议为单次使用 ≤60 分钟、实际音量不超过系统 60%；以上为常见听力学建议，非医疗标准。本产品不替代助听器。</p>
           </div>
 
           <div class="card card-gap">
@@ -99,21 +99,25 @@
                 <span class="n">3</span>
                 <span>延迟来自浏览器，iPhone 约 50–85 ms、Android 约 90–160 ms，<strong>明显高于原生 App</strong>。外放时你会同时听到自己的原声和放大声，这是正常现象。</span>
               </li>
-              <li><span class="n">4</span><span>音量上限由系统音量决定，请把<strong>系统音量调到 100%</strong>，再用页面滑杆微调。</span></li>
+              <li><span class="n">4</span><span>音量上限由系统音量决定：<strong>初始校准时可把系统音量调到 100%</strong>，再用页面滑杆微调；长时间实际使用建议不超过系统 60%。</span></li>
               <li><span class="n">5</span><span>这不是扩音喇叭，也不替代助听器。长时间高音量使用可能损伤听力。</span></li>
+              <li>
+                <span class="n">6</span>
+                <span>听力保护：常见听力学建议为<strong>单次 ≤60 分钟、实际使用音量不超过系统 60%</strong>（系统 100% 仅用于初始校准，不要求全程满音量）。以上为常见听力学建议，<strong>非医疗标准</strong>，出现耳鸣或不适请立即停止并咨询医生。</span>
+              </li>
             </ol>
           </div>
 
           <div class="card card-gap">
             <div class="auth-note">
               <span class="tag" data-tone="muted">隐私</span>
-              <span>点「开始监听」后才会弹出麦克风授权。我们<strong>不录音、不上传、不存储</strong>，停止即释放麦克风；同一时间只开一个标签页。</span>
+              <span>点「开始监听」后才会弹出麦克风授权。我们<strong>不录音、不上传、不存储</strong>，停止即释放麦克风；同一时间只开一个标签页。页面托管在 <strong>GitHub Pages</strong> 上，平台可能记录常规<strong>访问日志</strong>（IP、时间、请求路径），这与音频内容无关；页面本身不接入任何统计、埋点或广告。</span>
             </div>
           </div>
 
           <footer class="foot">
-            <p>音频只在本机浏览器内处理，不上传、不存储，停止监听后立即释放麦克风。页面不接入任何第三方统计。</p>
-            <p>未成年人应在监护人指导下使用；请勿未经他人同意录制、转述或传播其声音。</p>
+            <p>音频只在本机浏览器内处理，不上传、不存储，停止监听后立即释放麦克风。页面托管在 GitHub Pages，平台可能记录常规访问日志（IP、时间、请求路径），不含音频；页面不接入任何第三方统计。</p>
+            <p>听力保护：常见听力学建议为单次 ≤60 分钟、实际音量不超过系统 60%，非医疗标准。未成年人应在监护人指导下使用；请勿未经他人同意录制、转述或传播其声音。</p>
             <p>已知边界：不承诺消除声学啸叫；蓝牙延迟仅提示不优化；锁屏或切后台会中断声音，需要手动恢复。</p>
           </footer>
         </section>
@@ -185,6 +189,7 @@
               <span>增益上限</span>
               <b id="capStaticVal">+6.0 dB（耳机固定）</b>
             </div>
+            <p class="inline-note" id="ecMismatch" data-tone="warn" hidden></p>
           </div>
 
           <div class="card card-gap">
@@ -201,7 +206,8 @@
           </div>
 
           <footer class="foot">
-            <p>音频只在本机浏览器内处理，不上传、不存储。停止后立即释放麦克风。</p>
+            <p>听力保护：常见听力学建议为单次 ≤60 分钟、实际音量不超过系统 60%，非医疗标准；出现耳鸣或不适请立即停止。</p>
+            <p>音频只在本机浏览器内处理，不上传、不存储。停止后立即释放麦克风。页面托管在 GitHub Pages，平台可能记录常规访问日志（IP、时间、请求路径），不含音频；不接入任何第三方统计。</p>
             <p>页面切到后台或锁屏会中断音频，这是系统行为，回来需手动恢复。</p>
           </footer>
         </section>
@@ -215,7 +221,7 @@
           <div class="err-block" id="errPaths"></div>
           <p class="err-hint" id="errHint"></p>
           <footer class="foot">
-            <p>本次失败没有采集或播放任何音频，麦克风保持关闭。检查设置后可直接重试，不需要刷新页面。</p>
+            <p id="errFootNote">本次失败没有采集或播放任何音频，麦克风保持关闭。检查设置后可直接重试，不需要刷新页面。</p>
           </footer>
         </section>
       </main>
@@ -277,7 +283,7 @@
           <div class="slider-scale" aria-hidden="true">
             <span>−40 dB</span><span class="szero">0</span><span id="scaleMax">上限 +6</span>
           </div>
-          <div class="riskline" id="riskLine" hidden></div>
+          <div class="risklines" id="riskLine" hidden></div>
         </div>
 
         <div class="bottom-actions">
@@ -308,6 +314,30 @@
           <div class="sheet-actions">
             <button class="btn btn-quiet" id="boostCancel" type="button">取消</button>
             <button class="btn btn-danger-line" id="boostConfirm" type="button">确认开启</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 延迟分档说明（D 档首次进入） -->
+      <div class="sheet-layer" id="latencySheet" hidden>
+        <div class="sheet-scrim" data-close="1"></div>
+        <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="latencySheetTitle">
+          <div class="sheet-handle" aria-hidden="true"></div>
+          <div class="sheet-scroll">
+            <p class="kicker">延迟偏高 · 一次性说明</p>
+            <h2 id="latencySheetTitle">当前延迟约 111–200 ms（D 档）</h2>
+            <p class="sheet-lede">
+              这一档会出现明显的双声和拖尾，来自浏览器与设备，页面无法消除。外放时你听到的自己的声音会比说话晚半拍，这是正常现象。
+            </p>
+            <ul class="checklist checklist-neutral">
+              <li>讲课时放慢语速，避免连续快速发言；</li>
+              <li>能改有线耳机就改，体验会明显更稳；</li>
+              <li>不要把延迟当成设备故障，也不要靠提高增益补偿。</li>
+            </ul>
+            <p class="sheet-note">延迟数值是估算（渲染 + 采集常量），未含声学传播，也不是实测值。</p>
+          </div>
+          <div class="sheet-actions">
+            <button class="btn btn-quiet" data-close="1" type="button">知道了</button>
           </div>
         </div>
       </div>
